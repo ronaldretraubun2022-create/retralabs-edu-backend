@@ -1,0 +1,211 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EducationLevel {
+  SD
+  SMP
+  SMA
+  SMK
+}
+
+enum RecordStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum TeacherType {
+  CLASS_TEACHER
+  SUBJECT_TEACHER
+  COUNSELOR
+  VOCATIONAL_TEACHER
+}
+
+enum EmploymentStatus {
+  CIVIL_SERVANT
+  PPPK
+  PERMANENT
+  CONTRACT
+  HONORARY
+}
+
+enum SubjectCategory {
+  REQUIRED
+  ELECTIVE
+  LOCAL_CONTENT
+  VOCATIONAL
+  PROJECT
+}
+
+enum Phase {
+  A
+  B
+  C
+  D
+  E
+  F
+}
+
+enum SemesterType {
+  ODD
+  EVEN
+}
+
+model School {
+  id                      String         @id @default(uuid()) @db.Uuid
+  code                    String         @unique
+  name                    String
+  npsn                    String?        @unique
+  educationLevel          EducationLevel
+  status                  RecordStatus   @default(ACTIVE)
+  address                 String?
+  village                 String?
+  district                String?
+  regency                 String?
+  province                String?
+  postalCode              String?
+  phone                   String?
+  email                   String?
+  logoUrl                 String?
+  principalName           String?
+  principalEmployeeNumber String?
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
+  deletedAt               DateTime?
+
+  teachers      Teacher[]
+  subjects      Subject[]
+  classrooms    Classroom[]
+  academicYears AcademicYear[]
+  semesters     Semester[]
+
+  @@index([educationLevel])
+  @@index([deletedAt])
+  @@map("schools")
+}
+
+model Teacher {
+  id                    String           @id @default(uuid()) @db.Uuid
+  schoolId              String           @db.Uuid
+  employeeNumber        String?
+  nationalTeacherNumber String?
+  name                  String
+  email                 String?
+  phone                 String?
+  gender                Gender?
+  employmentStatus      EmploymentStatus?
+  teacherType           TeacherType
+  isActive              Boolean          @default(true)
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+  deletedAt             DateTime?
+
+  school             School      @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  homeroomClassrooms Classroom[]
+
+  @@unique([schoolId, employeeNumber])
+  @@index([schoolId, deletedAt])
+  @@map("teachers")
+}
+
+model Subject {
+  id             String         @id @default(uuid()) @db.Uuid
+  schoolId       String         @db.Uuid
+  code           String
+  name           String
+  educationLevel EducationLevel
+  category       SubjectCategory
+  phase          Phase?
+  isLocalContent Boolean        @default(false)
+  isElective     Boolean        @default(false)
+  isVocational   Boolean        @default(false)
+  isActive       Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+
+  @@unique([schoolId, code])
+  @@index([schoolId, educationLevel, phase])
+  @@index([schoolId, deletedAt])
+  @@map("subjects")
+}
+
+model Classroom {
+  id                     String         @id @default(uuid()) @db.Uuid
+  schoolId               String         @db.Uuid
+  code                   String
+  name                   String
+  grade                  String
+  phase                  Phase
+  educationLevel         EducationLevel
+  homeroomTeacherId      String?        @db.Uuid
+  expertiseField         String?
+  expertiseProgram       String?
+  expertiseConcentration String?
+  isActive               Boolean        @default(true)
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+  deletedAt              DateTime?
+
+  school          School   @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  homeroomTeacher Teacher? @relation(fields: [homeroomTeacherId], references: [id], onDelete: SetNull)
+
+  @@unique([schoolId, code])
+  @@index([schoolId, educationLevel, phase])
+  @@index([schoolId, deletedAt])
+  @@map("classrooms")
+}
+
+model AcademicYear {
+  id        String   @id @default(uuid()) @db.Uuid
+  schoolId  String   @db.Uuid
+  name      String
+  startDate DateTime
+  endDate   DateTime
+  isActive  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deletedAt DateTime?
+
+  school    School     @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  semesters Semester[]
+
+  @@unique([schoolId, name])
+  @@index([schoolId, isActive])
+  @@index([schoolId, deletedAt])
+  @@map("academic_years")
+}
+
+model Semester {
+  id             String       @id @default(uuid()) @db.Uuid
+  academicYearId String       @db.Uuid
+  schoolId       String       @db.Uuid
+  type           SemesterType
+  startDate      DateTime
+  endDate        DateTime
+  isActive       Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  deletedAt      DateTime?
+
+  academicYear AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  school       School       @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+
+  @@unique([academicYearId, type])
+  @@index([schoolId, isActive])
+  @@index([schoolId, deletedAt])
+  @@map("semesters")
+}

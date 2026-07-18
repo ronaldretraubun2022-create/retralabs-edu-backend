@@ -15,6 +15,7 @@ export const registerSecurityPlugins = async (app: FastifyInstance) => {
       'If-Match',
       'X-Request-Id',
       'X-Payment-Signature',
+      'X-License-Token',
     ],
     exposedHeaders: ['X-Request-Id', 'Content-Disposition', 'Content-Length'],
     origin: (origin, callback) => {

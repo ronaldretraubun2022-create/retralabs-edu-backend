@@ -8,6 +8,18 @@ import { approvalDecisionSchema } from '../common/schemas/document.schemas.js';
 import { env } from '../config/env.js';
 import { hashPassword } from '../modules/auth/password.js';
 import { createAccessToken } from '../modules/auth/tokens.js';
+import {
+  generateLicenseKey,
+  hashLicenseKey,
+  hashSensitiveValue,
+  isValidLicenseKeyFormat,
+  maskLicenseKey,
+} from '../modules/licenses/license-key.js';
+import {
+  assertTokenDevice,
+  createLicenseToken,
+  verifyLicenseToken,
+} from '../modules/licenses/license-token.service.js';
 
 process.env.DATABASE_URL = 'postgresql://postgres:postgres@localhost:5432/retralabs_test';
 process.env.PORT = '3000';
@@ -333,6 +345,17 @@ const resetRuntimeEnv = () => {
     ACCESS_TOKEN_SECRET: 'dev-access-token-secret-change-before-production',
     REFRESH_TOKEN_SECRET: 'dev-refresh-token-secret-change-before-production',
     PAYMENT_WEBHOOK_SECRET: 'dev-payment-webhook-secret-change-before-production',
+    LICENSE_KEY_PEPPER: 'dev-license-key-pepper-change-before-production',
+    LICENSE_TOKEN_SECRET: 'dev-license-token-secret-change-before-production',
+    LICENSE_TOKEN_ISSUER: 'retralabs-edu',
+    LICENSE_TOKEN_AUDIENCE: 'retralabs-edu-client',
+    LICENSE_TOKEN_TTL_SECONDS: 86400,
+    LICENSE_VALIDATION_INTERVAL_HOURS: 24,
+    LICENSE_OFFLINE_GRACE_DAYS: 7,
+    LICENSE_MAX_ACTIVATION_ATTEMPTS: 5,
+    LICENSE_RATE_LIMIT_WINDOW_MS: 900000,
+    LICENSE_RATE_LIMIT_MAX: 30,
+    LICENSE_DEFAULT_ACTIVATION_LIMIT: 3,
     LOGIN_MAX_ATTEMPTS: 3,
     FILE_STORAGE_PATH: join(tmpdir(), 'retralabs-edu-test-storage'),
   });
@@ -3269,7 +3292,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
 
     expect(bootstrap.statusCode).toBe(200);
     expect(bootstrap.headers['x-request-id']).toBe(requestId);
-    expect(bootstrap.json().data.backendVersion).toBe('0.6.1');
+    expect(bootstrap.json().data.backendVersion).toBe('0.7.0');
     expect(bootstrap.json().data.user.passwordHash).toBeUndefined();
     expect(bootstrap.json().data.permissions).toContain('subscription.manage');
     expect(bootstrap.json().data.featureFlags.AI_GENERATION).toBe(true);
@@ -3377,7 +3400,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(revoked.statusCode).toBe(401);
     expect(revoked.json().error.code).toBe('SESSION_REVOKED');
     expect(ready.statusCode).toBe(200);
-    expect(ready.json().data.version).toBe('0.6.1');
+    expect(ready.json().data.version).toBe('0.7.0');
     expect(notReady.statusCode).toBe(503);
     expect(JSON.stringify(notReady.json())).not.toMatch(/postgresql:\/\/|secret|\\/);
     [
@@ -3509,7 +3532,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(schema).toContain('enum DocumentApprovalDecision');
     expect(schema).toContain('APPROVE');
     expect(schema).toContain('REQUEST_REVISION');
-    expect(schema).not.toContain('REJECT');
+    expect(schema).not.toMatch(/enum DocumentApprovalDecision\s*{[^}]*\n\s*REJECT\n/s);
     expect(schema).toContain('@@unique([schoolId, idempotencyKey])');
     expect(migration).toContain('WHERE "decision"::text = \'REJECT\'');
     expect(migration).toContain('RAISE EXCEPTION');
@@ -3523,5 +3546,47 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     );
     expect(migration).toContain('RENAME TO "document_relations_source_target_type_key"');
     expect(migration).not.toMatch(/\bTRUNCATE\b|\bDELETE\s+FROM\b|\bDROP\s+TABLE\b/i);
+  });
+
+  it('Licensing v0.7.0 generator, hashing, masking, token signature, expiry, dan device binding aman', () => {
+    const licenseKey = generateLicenseKey();
+    const deviceHash = hashSensitiveValue('device', 'device-activation-test-001');
+    const otherDeviceHash = hashSensitiveValue('device', 'device-activation-test-002');
+
+    expect(licenseKey).toMatch(/^RLEDU-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(isValidLicenseKeyFormat(licenseKey)).toBe(true);
+    expect(isValidLicenseKeyFormat(`${licenseKey.slice(0, -1)}A`)).toBe(false);
+    expect(hashLicenseKey(licenseKey)).toHaveLength(64);
+    expect(hashLicenseKey(licenseKey)).toBe(hashLicenseKey(licenseKey.toLowerCase()));
+    expect(maskLicenseKey(licenseKey)).toMatch(/^RLEDU-[A-Z2-9]{4}-\*\*\*\*-\*\*\*\*-[A-Z2-9]{4}$/);
+    expect(maskLicenseKey(licenseKey)).not.toBe(licenseKey);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-19T00:00:00.000Z'));
+    const signedLicenseToken = createLicenseToken({
+      licenseId: randomUUID(),
+      activationId: randomUUID(),
+      deviceIdHash: deviceHash,
+      packageName: 'SCHOOL_PLUS',
+      schoolId: randomUUID(),
+      status: 'active',
+      issuedAt: new Date().toISOString(),
+      expiresAt: '2027-07-19T00:00:00.000Z',
+      validationDueAt: '2026-07-20T00:00:00.000Z',
+      offlineGraceUntil: '2026-07-26T00:00:00.000Z',
+      tokenVersion: 1,
+    });
+    const payload = verifyLicenseToken(signedLicenseToken);
+    expect(payload.typ).toBe('license');
+    expect(payload.iss).toBe('retralabs-edu');
+    expect(payload.aud).toBe('retralabs-edu-client');
+    expect(() => assertTokenDevice(payload, deviceHash)).not.toThrow();
+    expect(() => assertTokenDevice(payload, otherDeviceHash)).toThrow(/Token lisensi/);
+    expect(() => verifyLicenseToken(`${signedLicenseToken.slice(0, -1)}x`)).toThrow(
+      /Token lisensi tidak valid/,
+    );
+    vi.setSystemTime(new Date('2026-07-21T00:00:00.000Z'));
+    expect(() => verifyLicenseToken(signedLicenseToken)).toThrow(/kedaluwarsa/);
+    vi.useRealTimers();
   });
 });

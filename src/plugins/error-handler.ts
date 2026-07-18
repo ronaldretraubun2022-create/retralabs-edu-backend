@@ -42,6 +42,18 @@ export const registerErrorHandler = (app: FastifyInstance) => {
       });
     }
 
+    if ((error as any).statusCode === 429) {
+      return reply.status(429).send({
+        success: false,
+        error: {
+          code: 'LICENSE_RATE_LIMITED',
+          message: 'Terlalu banyak request lisensi. Coba lagi nanti.',
+          details: {},
+        },
+        requestId: request.id,
+      });
+    }
+
     if (error instanceof Prisma.PrismaClientKnownRequestError) {
       if (error.code === 'P2002') {
         return reply.status(409).send({
@@ -72,13 +84,13 @@ export const registerErrorHandler = (app: FastifyInstance) => {
     return reply.status(500).send({
       success: false,
       error: {
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Terjadi kesalahan pada server.',
-          details: env.NODE_ENV === 'production' ? {} : { message },
-        },
-        requestId: request.id,
-      });
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Terjadi kesalahan pada server.',
+        details: env.NODE_ENV === 'production' ? {} : { message },
+      },
+      requestId: request.id,
     });
+  });
 
   app.setNotFoundHandler((request, reply) =>
     reply.status(404).send({

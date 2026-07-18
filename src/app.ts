@@ -19,6 +19,7 @@ import { billingRoutes } from './modules/billing/billing.routes.js';
 import { aiRoutes } from './modules/ai/ai.routes.js';
 import { notificationRoutes } from './modules/notifications/notifications.routes.js';
 import { bootstrapRoutes } from './modules/bootstrap/bootstrap.routes.js';
+import { licenseRoutes } from './modules/licenses/license.routes.js';
 
 const requestIdPattern = /^[A-Za-z0-9._:-]{8,128}$/;
 
@@ -43,6 +44,9 @@ export const buildApp = async () => {
         'req.body.newPassword',
         'req.body.refreshToken',
         'req.body.token',
+        'req.body.licenseKey',
+        'req.body.signedLicenseToken',
+        'req.body.deviceId',
         'req.body.contentBase64',
       ],
     },
@@ -74,6 +78,7 @@ export const buildApp = async () => {
       await api.register(billingRoutes);
       await api.register(aiRoutes);
       await api.register(notificationRoutes);
+      await api.register(licenseRoutes);
     },
     { prefix: env.API_PREFIX },
   );

@@ -270,6 +270,35 @@ enum NotificationStatus {
   ARCHIVED
 }
 
+enum LicenseStatus {
+  pending
+  trial
+  active
+  expired
+  suspended
+  revoked
+  invalid
+}
+
+enum LicenseActivationStatus {
+  active
+  deactivated
+  blocked
+}
+
+enum LicenseAuditAction {
+  LICENSE_CREATED
+  LICENSE_ACTIVATED
+  LICENSE_VALIDATED
+  LICENSE_REFRESHED
+  LICENSE_UPDATED
+  LICENSE_DEACTIVATED
+  LICENSE_EXPIRED
+  LICENSE_SUSPENDED
+  LICENSE_REVOKED
+  ACTIVATION_REJECTED
+}
+
 model School {
   id                      String         @id @default(uuid()) @db.Uuid
   code                    String         @unique
@@ -314,10 +343,95 @@ model School {
   quotaLedgers        QuotaLedger[]
   usageLedgers        UsageLedger[]
   notifications       InternalNotification[]
+  licenses            License[]
 
   @@index([educationLevel])
   @@index([deletedAt])
   @@map("schools")
+}
+
+model License {
+  id                String        @id @default(uuid()) @db.Uuid
+  licenseKeyHash    String        @unique
+  licenseKeyPrefix  String
+  packageName       String
+  schoolId          String?       @db.Uuid
+  schoolName        String
+  ownerName         String
+  status            LicenseStatus @default(pending)
+  activationLimit   Int
+  activeDeviceCount Int           @default(0)
+  maximumUsers      Int?
+  issuedAt          DateTime      @default(now())
+  activatedAt       DateTime?
+  expiresAt         DateTime?
+  suspendedAt       DateTime?
+  revokedAt         DateTime?
+  lastValidatedAt   DateTime?
+  offlineGraceDays  Int
+  metadata          Json          @default("{}")
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  school      School?             @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  activations LicenseActivation[]
+  auditLogs   LicenseAuditLog[]
+
+  @@index([licenseKeyPrefix])
+  @@index([status])
+  @@index([expiresAt])
+  @@index([schoolId])
+  @@index([packageName, status])
+  @@map("licenses")
+}
+
+model LicenseActivation {
+  id               String                  @id @default(uuid()) @db.Uuid
+  licenseId        String                  @db.Uuid
+  deviceIdHash     String
+  deviceName       String?
+  appVersion       String?
+  platform         String?
+  activatedAt      DateTime                @default(now())
+  lastSeenAt       DateTime                @default(now())
+  deactivatedAt    DateTime?
+  status           LicenseActivationStatus @default(active)
+  ipAddressHash    String?
+  userAgentSummary String?
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+
+  license   License           @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  auditLogs LicenseAuditLog[]
+
+  @@unique([licenseId, deviceIdHash])
+  @@index([licenseId, status])
+  @@index([deviceIdHash])
+  @@index([lastSeenAt])
+  @@map("license_activations")
+}
+
+model LicenseAuditLog {
+  id            String             @id @default(uuid()) @db.Uuid
+  licenseId     String?            @db.Uuid
+  activationId  String?            @db.Uuid
+  action        LicenseAuditAction
+  result        String
+  actorType     String
+  actorId       String?
+  requestId     String?
+  ipAddressHash String?
+  details       Json               @default("{}")
+  createdAt     DateTime           @default(now())
+
+  license    License?           @relation(fields: [licenseId], references: [id], onDelete: SetNull)
+  activation LicenseActivation? @relation(fields: [activationId], references: [id], onDelete: SetNull)
+
+  @@index([licenseId, createdAt])
+  @@index([activationId, createdAt])
+  @@index([action, createdAt])
+  @@index([requestId])
+  @@map("license_audit_logs")
 }
 
 model User {
@@ -709,10 +823,10 @@ model ExportJob {
   createdAt        DateTime             @default(now())
   updatedAt        DateTime             @updatedAt
 
-  school         School              @relation(fields: [schoolId], references: [id], onDelete: Restrict)
-  document       CurriculumDocument  @relation(fields: [documentId], references: [id], onDelete: Cascade)
-  requestedBy    User?               @relation("ExportJobRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
-  fileAttachment FileAttachment?     @relation(fields: [fileAttachmentId], references: [id], onDelete: SetNull)
+  school         School             @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document       CurriculumDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  requestedBy    User?              @relation("ExportJobRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  fileAttachment FileAttachment?    @relation(fields: [fileAttachmentId], references: [id], onDelete: SetNull)
 
   @@index([schoolId, documentId, createdAt])
   @@index([requestedById])
@@ -1004,18 +1118,18 @@ model AiGenerationJob {
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
 
-  school      School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
-  requestedBy User?  @relation("AiGenerationRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
-  document    CurriculumDocument? @relation(fields: [documentId], references: [id], onDelete: SetNull)
-  promptTemplate AiPromptTemplate? @relation(fields: [promptTemplateId], references: [id], onDelete: SetNull)
-  appliedBy   User?  @relation("AiGenerationAppliedBy", fields: [appliedById], references: [id], onDelete: SetNull)
+  school         School              @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  requestedBy    User?               @relation("AiGenerationRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  document       CurriculumDocument? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  promptTemplate AiPromptTemplate?   @relation(fields: [promptTemplateId], references: [id], onDelete: SetNull)
+  appliedBy      User?               @relation("AiGenerationAppliedBy", fields: [appliedById], references: [id], onDelete: SetNull)
 
+  @@unique([schoolId, idempotencyKey])
   @@index([schoolId, requestType, status, createdAt])
   @@index([requestedById])
   @@index([documentId])
   @@index([promptTemplateId])
   @@index([externalRequestId])
-  @@unique([schoolId, idempotencyKey])
   @@map("ai_generation_jobs")
 }
 
@@ -1066,19 +1180,19 @@ model AiPromptTemplate {
 }
 
 model UsageLedger {
-  id              String         @id @default(uuid()) @db.Uuid
-  schoolId        String         @db.Uuid
-  userId          String?        @db.Uuid
-  subscriptionId  String?        @db.Uuid
-  category        UsageCategory
-  feature         String
-  units           Int
-  direction       UsageDirection
-  referenceType   String
-  referenceId     String?        @db.Uuid
-  idempotencyKey  String
-  metadata        Json           @default("{}")
-  createdAt       DateTime       @default(now())
+  id             String         @id @default(uuid()) @db.Uuid
+  schoolId       String         @db.Uuid
+  userId         String?        @db.Uuid
+  subscriptionId String?        @db.Uuid
+  category       UsageCategory
+  feature        String
+  units          Int
+  direction      UsageDirection
+  referenceType  String
+  referenceId    String?        @db.Uuid
+  idempotencyKey String
+  metadata       Json           @default("{}")
+  createdAt      DateTime       @default(now())
 
   school       School              @relation(fields: [schoolId], references: [id], onDelete: Restrict)
   user         User?               @relation("UsageLedgerActor", fields: [userId], references: [id], onDelete: SetNull)

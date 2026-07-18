@@ -1,6 +1,18 @@
+import type { SchoolRole } from '@prisma/client';
 import { PrismaClient } from '@prisma/client';
+import { hashPassword, passwordNeedsRehash } from '../src/modules/auth/password.js';
 
 const prisma = new PrismaClient();
+
+const requiredEnv = (key: string) => {
+  const value = process.env[key]?.trim();
+  if (!value) throw new Error(`${key} wajib diisi untuk menjalankan seed.`);
+  return value;
+};
+
+const seedOwnerEmail = requiredEnv('SEED_OWNER_EMAIL').toLowerCase();
+const seedOwnerPassword = requiredEnv('SEED_OWNER_PASSWORD');
+const seedAdminPassword = requiredEnv('SEED_ADMIN_PASSWORD');
 
 const schools = [
   {
@@ -49,21 +61,56 @@ const subjectSeeds = {
   SD: [
     { code: 'BINDO', name: 'Bahasa Indonesia', category: 'REQUIRED' as const, phase: 'A' as const },
     { code: 'IPAS', name: 'IPAS', category: 'REQUIRED' as const, phase: 'C' as const },
-    { code: 'MULOK', name: 'Muatan Lokal', category: 'LOCAL_CONTENT' as const, phase: 'A' as const, isLocalContent: true },
+    {
+      code: 'MULOK',
+      name: 'Muatan Lokal',
+      category: 'LOCAL_CONTENT' as const,
+      phase: 'A' as const,
+      isLocalContent: true,
+    },
   ],
   SMP: [
     { code: 'INFO', name: 'Informatika', category: 'REQUIRED' as const, phase: 'D' as const },
-    { code: 'SENPRA', name: 'Seni dan Prakarya', category: 'REQUIRED' as const, phase: 'D' as const },
-    { code: 'MULOK', name: 'Muatan Lokal', category: 'LOCAL_CONTENT' as const, phase: 'D' as const, isLocalContent: true },
+    {
+      code: 'SENPRA',
+      name: 'Seni dan Prakarya',
+      category: 'REQUIRED' as const,
+      phase: 'D' as const,
+    },
+    {
+      code: 'MULOK',
+      name: 'Muatan Lokal',
+      category: 'LOCAL_CONTENT' as const,
+      phase: 'D' as const,
+      isLocalContent: true,
+    },
   ],
   SMA: [
     { code: 'MTK', name: 'Matematika', category: 'REQUIRED' as const, phase: 'E' as const },
-    { code: 'BIO', name: 'Biologi', category: 'ELECTIVE' as const, phase: 'F' as const, isElective: true },
+    {
+      code: 'BIO',
+      name: 'Biologi',
+      category: 'ELECTIVE' as const,
+      phase: 'F' as const,
+      isElective: true,
+    },
   ],
   SMK: [
     { code: 'INFO', name: 'Informatika', category: 'REQUIRED' as const, phase: 'E' as const },
-    { code: 'PKL', name: 'Praktik Kerja Lapangan', category: 'VOCATIONAL' as const, phase: 'F' as const, isVocational: true },
-    { code: 'ATPH', name: 'Agribisnis Tanaman Pangan dan Hortikultura', category: 'VOCATIONAL' as const, phase: 'F' as const, isVocational: true },
+    {
+      code: 'PKL',
+      name: 'Praktik Kerja Lapangan',
+      category: 'VOCATIONAL' as const,
+      phase: 'F' as const,
+      isVocational: true,
+    },
+    {
+      code: 'ATPH',
+      name: 'Agribisnis Tanaman Pangan dan Hortikultura',
+      category: 'VOCATIONAL' as const,
+      phase: 'F' as const,
+      isVocational: true,
+    },
   ],
 };
 
@@ -99,13 +146,78 @@ const classroomSeeds = {
   ],
 };
 
+const roleSeeds: Array<{ role: SchoolRole; emailPrefix: string; displayName: string }> = [
+  { role: 'SCHOOL_ADMIN', emailPrefix: 'admin', displayName: 'Admin Sekolah' },
+  { role: 'PRINCIPAL', emailPrefix: 'principal', displayName: 'Kepala Sekolah' },
+  { role: 'TEACHER', emailPrefix: 'teacher', displayName: 'Guru' },
+  { role: 'OPERATOR', emailPrefix: 'operator', displayName: 'Operator' },
+  { role: 'SUPERVISOR', emailPrefix: 'supervisor', displayName: 'Supervisor' },
+  { role: 'GUEST', emailPrefix: 'guest', displayName: 'Tamu' },
+];
+
+const upsertSeedUser = async (
+  email: string,
+  displayName: string,
+  password: string,
+  systemRole: 'SUPER_ADMIN' | 'USER' = 'USER',
+) => {
+  const existing = await prisma.user.findUnique({ where: { email } });
+  return prisma.user.upsert({
+    where: { email },
+    update: {
+      displayName,
+      status: 'ACTIVE',
+      systemRole,
+      deletedAt: null,
+      ...(existing && passwordNeedsRehash(existing.passwordHash)
+        ? { passwordHash: hashPassword(password) }
+        : {}),
+    },
+    create: {
+      email,
+      passwordHash: hashPassword(password),
+      displayName,
+      systemRole,
+      status: 'ACTIVE',
+    },
+  });
+};
+
+const upsertMembership = (userId: string, schoolId: string, role: SchoolRole) =>
+  prisma.schoolMembership.upsert({
+    where: { userId_schoolId: { userId, schoolId } },
+    update: { role, status: 'ACTIVE', deletedAt: null },
+    create: { userId, schoolId, role },
+  });
+
 const run = async () => {
-  for (const schoolSeed of schools) {
+  await upsertSeedUser('admin@retralabs.edu', 'RetraLabs Edu Super Admin', seedAdminPassword, 'SUPER_ADMIN');
+  const owner = await upsertSeedUser(seedOwnerEmail, 'RetraLabs Edu Owner', seedOwnerPassword);
+
+  for (const [schoolIndex, schoolSeed] of schools.entries()) {
     const school = await prisma.school.upsert({
       where: { code: schoolSeed.code },
       update: { ...schoolSeed, deletedAt: null },
       create: schoolSeed,
     });
+
+    if (schoolIndex < 2) await upsertMembership(owner.id, school.id, 'OWNER');
+
+    const schoolAdmin = await upsertSeedUser(
+      `admin.${school.code.toLowerCase()}@example.test`,
+      `Admin ${school.name}`,
+      seedAdminPassword,
+    );
+    await upsertMembership(schoolAdmin.id, school.id, 'SCHOOL_ADMIN');
+
+    for (const roleSeed of roleSeeds.filter((item) => item.role !== 'SCHOOL_ADMIN')) {
+      const user = await upsertSeedUser(
+        `${roleSeed.emailPrefix}.${school.code.toLowerCase()}@example.test`,
+        `${roleSeed.displayName} ${school.name}`,
+        seedAdminPassword,
+      );
+      await upsertMembership(user.id, school.id, roleSeed.role);
+    }
 
     const teacher = await prisma.teacher.upsert({
       where: {
@@ -120,7 +232,12 @@ const run = async () => {
         employeeNumber: `${schoolSeed.code}-GURU-01`,
         name: `Guru ${school.educationLevel} Contoh`,
         email: `guru.${school.code.toLowerCase()}@example.test`,
-        teacherType: school.educationLevel === 'SD' ? 'CLASS_TEACHER' : school.educationLevel === 'SMK' ? 'VOCATIONAL_TEACHER' : 'SUBJECT_TEACHER',
+        teacherType:
+          school.educationLevel === 'SD'
+            ? 'CLASS_TEACHER'
+            : school.educationLevel === 'SMK'
+              ? 'VOCATIONAL_TEACHER'
+              : 'SUBJECT_TEACHER',
         employmentStatus: 'PERMANENT',
         isActive: true,
       },
@@ -129,7 +246,12 @@ const run = async () => {
     for (const subject of subjectSeeds[school.educationLevel]) {
       await prisma.subject.upsert({
         where: { schoolId_code: { schoolId: school.id, code: subject.code } },
-        update: { ...subject, educationLevel: school.educationLevel, deletedAt: null, isActive: true },
+        update: {
+          ...subject,
+          educationLevel: school.educationLevel,
+          deletedAt: null,
+          isActive: true,
+        },
         create: { ...subject, schoolId: school.id, educationLevel: school.educationLevel },
       });
     }
@@ -153,7 +275,10 @@ const run = async () => {
       });
     }
 
-    await prisma.academicYear.updateMany({ where: { schoolId: school.id }, data: { isActive: false } });
+    await prisma.academicYear.updateMany({
+      where: { schoolId: school.id },
+      data: { isActive: false },
+    });
     const academicYear = await prisma.academicYear.upsert({
       where: { schoolId_name: { schoolId: school.id, name: '2026/2027' } },
       update: {

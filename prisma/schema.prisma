@@ -62,6 +62,26 @@ enum SemesterType {
   EVEN
 }
 
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum SystemRole {
+  SUPER_ADMIN
+  USER
+}
+
+enum SchoolRole {
+  OWNER
+  SCHOOL_ADMIN
+  PRINCIPAL
+  TEACHER
+  OPERATOR
+  SUPERVISOR
+  GUEST
+}
+
 model School {
   id                      String         @id @default(uuid()) @db.Uuid
   code                    String         @unique
@@ -84,20 +104,101 @@ model School {
   updatedAt               DateTime       @updatedAt
   deletedAt               DateTime?
 
-  teachers      Teacher[]
-  subjects      Subject[]
-  classrooms    Classroom[]
-  academicYears AcademicYear[]
-  semesters     Semester[]
+  teachers        Teacher[]
+  subjects        Subject[]
+  classrooms      Classroom[]
+  academicYears   AcademicYear[]
+  semesters       Semester[]
+  memberships     SchoolMembership[]
+  refreshSessions RefreshSession[]
 
   @@index([educationLevel])
   @@index([deletedAt])
   @@map("schools")
 }
 
+model User {
+  id                  String     @id @default(uuid()) @db.Uuid
+  email               String     @unique
+  passwordHash        String
+  displayName         String
+  status              UserStatus @default(ACTIVE)
+  systemRole          SystemRole @default(USER)
+  failedLoginAttempts Int        @default(0)
+  lockedUntil         DateTime?
+  passwordChangedAt   DateTime?
+  lastLoginAt         DateTime?
+  createdAt           DateTime   @default(now())
+  updatedAt           DateTime   @updatedAt
+  deletedAt           DateTime?
+
+  memberships     SchoolMembership[]
+  refreshSessions RefreshSession[]
+  passwordResets  PasswordResetToken[]
+
+  @@index([status, deletedAt])
+  @@map("users")
+}
+
+model SchoolMembership {
+  id        String       @id @default(uuid()) @db.Uuid
+  userId    String       @db.Uuid
+  schoolId  String       @db.Uuid
+  role      SchoolRole
+  status    RecordStatus @default(ACTIVE)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  deletedAt DateTime?
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, schoolId])
+  @@index([schoolId, role, deletedAt])
+  @@index([userId, status, deletedAt])
+  @@map("school_memberships")
+}
+
+model RefreshSession {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @db.Uuid
+  activeSchoolId  String?   @db.Uuid
+  tokenHash       String    @unique
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  reuseDetectedAt DateTime?
+  userAgent       String?
+  ipAddress       String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeSchool School? @relation(fields: [activeSchoolId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt])
+  @@index([activeSchoolId])
+  @@index([expiresAt])
+  @@map("refresh_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
+
 model Teacher {
-  id                    String           @id @default(uuid()) @db.Uuid
-  schoolId              String           @db.Uuid
+  id                    String            @id @default(uuid()) @db.Uuid
+  schoolId              String            @db.Uuid
   employeeNumber        String?
   nationalTeacherNumber String?
   name                  String
@@ -106,9 +207,9 @@ model Teacher {
   gender                Gender?
   employmentStatus      EmploymentStatus?
   teacherType           TeacherType
-  isActive              Boolean          @default(true)
-  createdAt             DateTime         @default(now())
-  updatedAt             DateTime         @updatedAt
+  isActive              Boolean           @default(true)
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
   deletedAt             DateTime?
 
   school             School      @relation(fields: [schoolId], references: [id], onDelete: Restrict)
@@ -120,19 +221,19 @@ model Teacher {
 }
 
 model Subject {
-  id             String         @id @default(uuid()) @db.Uuid
-  schoolId       String         @db.Uuid
+  id             String          @id @default(uuid()) @db.Uuid
+  schoolId       String          @db.Uuid
   code           String
   name           String
   educationLevel EducationLevel
   category       SubjectCategory
   phase          Phase?
-  isLocalContent Boolean        @default(false)
-  isElective     Boolean        @default(false)
-  isVocational   Boolean        @default(false)
-  isActive       Boolean        @default(true)
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
+  isLocalContent Boolean         @default(false)
+  isElective     Boolean         @default(false)
+  isVocational   Boolean         @default(false)
+  isActive       Boolean         @default(true)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
   deletedAt      DateTime?
 
   school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
@@ -170,14 +271,14 @@ model Classroom {
 }
 
 model AcademicYear {
-  id        String   @id @default(uuid()) @db.Uuid
-  schoolId  String   @db.Uuid
+  id        String    @id @default(uuid()) @db.Uuid
+  schoolId  String    @db.Uuid
   name      String
   startDate DateTime
   endDate   DateTime
-  isActive  Boolean  @default(false)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  isActive  Boolean   @default(false)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
   school    School     @relation(fields: [schoolId], references: [id], onDelete: Restrict)

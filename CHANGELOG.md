@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 - 2026-07-18
+
+- Menambahkan AI kurikulum tenant untuk `CLEAN_TRANSCRIPT`, generate CP/TP/ATP/PROTA/PROSEM/RPP/MODUL/KKTP/assessment, improve/summarize dokumen, dan review suggestions.
+- Menambahkan provider AI abstraction `MOCK` dan `OPENAI_COMPATIBLE` dengan `generateText`, `generateStructuredObject`, `healthCheck`, `estimateUsage`, serta validasi output Zod.
+- Menambahkan `AiPromptTemplate` berversi dengan constraint `code + version` unik dan satu template aktif per code/feature.
+- Menambahkan paket langganan utama `FREE`, `TEACHER_PRO`, `SCHOOL`, `SCHOOL_PLUS`, dan `ENTERPRISE`; paket legacy `STARTER` dan `NEWSROOM_PRO` dipertahankan sebagai alias kompatibilitas.
+- Menambahkan subscription sekolah, default FREE, plan change, cancellation, reactivation, history, dan audit perubahan.
+- Menambahkan payment provider abstraction `MOCK` dan `MANUAL`, `PaymentTransaction` Decimal, webhook signature validation, event idempotency, dan proteksi payload/credential sensitif.
+- Menambahkan `UsageLedger` append-only untuk AI, storage, export, users, dan documents dengan idempotency key.
+- Menambahkan feature gate backend untuk AI generation, export PDF/DOCX, approval, audit log, multi-school, advanced reports, upload file, dan priority support.
+- Menambahkan limit atomik untuk AI unit, storage, max users, dan max schools.
+- Menambahkan notifikasi internal untuk review dokumen, approval, komentar, subscription, payment, AI job, quota, dan system.
+- Menambahkan endpoint `/subscription`, `/payments`, `/usage`, `/ai/generations`, `/ai/prompt-templates`, AI dokumen, webhook payment, dan `/notifications/*` dengan tenant dari `activeSchoolId`.
+- Menambahkan acceptance test Phase 5 untuk AI, subscription/payment, usage/limit, notification, dan security sambil menjaga regresi Phase 1-4 tetap lulus.
+- Menaikkan versi backend ke `0.5.0`.
+
 ## 0.4.0 - 2026-07-18
 
 - Menambahkan approval lanjutan melalui `DocumentApprovalRequest` dengan assigned approver, active request tunggal, approve, revision request, cancel, status history, dan audit atomik.

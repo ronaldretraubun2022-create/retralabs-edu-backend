@@ -27,6 +27,8 @@ import { paginated, success } from '../../common/utils/response.js';
 import { prisma } from '../../database/prisma.js';
 import { getActiveSchoolId, requireTenantRole } from '../auth/auth.guard.js';
 import { tenantReadRoles } from '../auth/roles.js';
+import { assertFeatureEnabled } from '../billing/feature-gate.js';
+import { assertStorageAvailable, recordUsage } from '../billing/usage.js';
 import { renderDocumentExport } from './export-renderer.js';
 import {
   purgeLocalFile,
@@ -1377,12 +1379,15 @@ export const documentRoutes = async (app: FastifyInstance) => {
     const { id } = uuidParamSchema.parse(request.params);
     await getDocument(schoolId, id);
     const body = createAttachmentSchema.parse(request.body);
+    await assertFeatureEnabled(schoolId, 'FILE_UPLOAD');
+    const content = decodeBase64File(body.contentBase64);
+    await assertStorageAvailable(schoolId, content.length);
     const stored = await saveLocalFile({
       schoolId,
       documentId: id,
       originalName: body.originalName,
       mimeType: body.mimeType,
-      content: decodeBase64File(body.contentBase64),
+      content,
     });
     const attachment = await prisma.$transaction(async (tx) => {
       const created = await tx.fileAttachment.create({
@@ -1516,6 +1521,8 @@ export const documentRoutes = async (app: FastifyInstance) => {
     const { id } = uuidParamSchema.parse(request.params);
     await getDocument(schoolId, id);
     const body = fileMetadataSchema.parse(request.body);
+    await assertFeatureEnabled(schoolId, 'FILE_UPLOAD');
+    await assertStorageAvailable(schoolId, body.sizeBytes);
     const file = await prisma.$transaction(async (tx) => {
       const duplicate = await tx.documentFile.findFirst({
         where: { schoolId, storageKey: body.storageKey, deletedAt: null },
@@ -1539,6 +1546,34 @@ export const documentRoutes = async (app: FastifyInstance) => {
           fileName: body.fileName,
           mimeType: body.mimeType,
           sizeBytes: body.sizeBytes,
+        },
+        tx as any,
+      );
+      await recordUsage(
+        {
+          schoolId,
+          userId: request.auth?.userId ?? null,
+          category: 'STORAGE',
+          feature: 'DOCUMENT_FILE',
+          units: created.sizeBytes,
+          direction: 'DEBIT',
+          referenceType: 'DocumentFile',
+          referenceId: created.id,
+          idempotencyKey: `storage:document-file:${created.id}`,
+        },
+        tx as any,
+      );
+      await recordUsage(
+        {
+          schoolId,
+          userId: request.auth?.userId ?? null,
+          category: 'STORAGE',
+          feature: 'FILE_UPLOAD',
+          units: created.sizeBytes,
+          direction: 'DEBIT',
+          referenceType: 'FileAttachment',
+          referenceId: created.id,
+          idempotencyKey: `storage:file:${created.id}`,
         },
         tx as any,
       );
@@ -1607,7 +1642,10 @@ export const documentRoutes = async (app: FastifyInstance) => {
     });
     let stored: Awaited<ReturnType<typeof saveLocalFile>> | null = null;
     try {
+      if (body.format === 'PDF') await assertFeatureEnabled(schoolId, 'EXPORT_PDF');
+      if (body.format === 'DOCX') await assertFeatureEnabled(schoolId, 'EXPORT_DOCX');
       const rendered = renderDocumentExport(document, body.format);
+      await assertStorageAvailable(schoolId, rendered.content.length);
       const fileName = safeExportFileName(document, rendered.extension);
       stored = await saveLocalFile({
         schoolId,
@@ -1657,6 +1695,34 @@ export const documentRoutes = async (app: FastifyInstance) => {
           'ExportJob',
           job.id,
           { documentId: id, format: body.format, fileAttachmentId: attachment.id },
+          tx as any,
+        );
+        await recordUsage(
+          {
+            schoolId,
+            userId: request.auth?.userId ?? null,
+            category: 'STORAGE',
+            feature: 'EXPORT_FILE',
+            units: attachment.sizeBytes,
+            direction: 'DEBIT',
+            referenceType: 'ExportJob',
+            referenceId: job.id,
+            idempotencyKey: `storage:export:${job.id}`,
+          },
+          tx as any,
+        );
+        await recordUsage(
+          {
+            schoolId,
+            userId: request.auth?.userId ?? null,
+            category: 'EXPORT',
+            feature: body.format,
+            units: 1,
+            direction: 'DEBIT',
+            referenceType: 'ExportJob',
+            referenceId: job.id,
+            idempotencyKey: `export:${job.id}`,
+          },
           tx as any,
         );
         return created;

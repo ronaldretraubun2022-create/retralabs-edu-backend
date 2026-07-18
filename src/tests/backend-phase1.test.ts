@@ -21,6 +21,9 @@ const db: Record<string, Row[]> = {
   classroom: [],
   academicYear: [],
   semester: [],
+  curriculumDocument: [],
+  documentRelation: [],
+  documentStatusHistory: [],
   user: [],
   schoolMembership: [],
   refreshSession: [],
@@ -141,6 +144,12 @@ const createDelegate = (name: keyof typeof db) => ({
     });
     return { count };
   }),
+  delete: vi.fn(async ({ where }) => {
+    const index = db[name].findIndex((row) => matches(row, where));
+    if (index < 0) throw new Error(`${name} not found`);
+    const [deleted] = db[name].splice(index, 1);
+    return deleted;
+  }),
 });
 
 const mockPrisma = {
@@ -150,11 +159,15 @@ const mockPrisma = {
   classroom: createDelegate('classroom'),
   academicYear: createDelegate('academicYear'),
   semester: createDelegate('semester'),
+  curriculumDocument: createDelegate('curriculumDocument'),
+  documentRelation: createDelegate('documentRelation'),
+  documentStatusHistory: createDelegate('documentStatusHistory'),
   user: createDelegate('user'),
   schoolMembership: createDelegate('schoolMembership'),
   refreshSession: createDelegate('refreshSession'),
   passwordResetToken: createDelegate('passwordResetToken'),
   $queryRaw: vi.fn(async () => [{ ok: 1 }]),
+  $executeRaw: vi.fn(async () => 1),
   $disconnect: vi.fn(),
   $on: vi.fn(),
   $transaction: vi.fn(async (callback) => callback(mockPrisma)),
@@ -1095,6 +1108,521 @@ describe('Backend Phase 2 Auth, RBAC, dan Tenant Sekolah', () => {
     expect(reuse.statusCode).toBe(401);
     expect(login.statusCode).toBe(200);
     expect(db.passwordResetToken[0].tokenHash).not.toBe(resetToken);
+    await app.close();
+  });
+});
+
+describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
+  beforeEach(() => {
+    Object.keys(db).forEach((key) => {
+      db[key] = [];
+    });
+    vi.clearAllMocks();
+  });
+
+  const createSchool = async (
+    app: TestApp,
+    code: string,
+    headers: Record<string, string>,
+    educationLevel = 'SMK',
+  ) =>
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/schools',
+        headers,
+        payload: { code, name: `Sekolah ${code}`, educationLevel },
+      })
+    ).json().data;
+
+  const createTenantUser = (schoolId: string, role = 'SCHOOL_ADMIN', email?: string) => {
+    const user = {
+      id: randomUUID(),
+      email: email ?? `${role.toLowerCase()}.phase3@example.test`,
+      passwordHash: hashPassword('PasswordAman#2026'),
+      displayName: role,
+      status: 'ACTIVE',
+      systemRole: 'USER',
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      passwordChangedAt: null,
+      deletedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    db.user.push(user);
+    db.schoolMembership.push({
+      id: randomUUID(),
+      userId: user.id,
+      schoolId,
+      role,
+      status: 'ACTIVE',
+      deletedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    return user;
+  };
+
+  const createBaseData = async (app: TestApp, headers: Record<string, string>) => {
+    const activeSchool = await createSchool(app, 'SMK-P3-A', headers);
+    const otherSchool = await createSchool(app, 'SMK-P3-B', headers);
+    const subject = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/schools/${activeSchool.id}/subjects`,
+        headers,
+        payload: {
+          code: 'INF',
+          name: 'Informatika',
+          educationLevel: 'SMK',
+          category: 'REQUIRED',
+          phase: 'E',
+        },
+      })
+    ).json().data;
+    const otherSubject = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/schools/${otherSchool.id}/subjects`,
+        headers,
+        payload: {
+          code: 'INF',
+          name: 'Informatika',
+          educationLevel: 'SMK',
+          category: 'REQUIRED',
+          phase: 'E',
+        },
+      })
+    ).json().data;
+    const classroom = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/schools/${activeSchool.id}/classrooms`,
+        headers,
+        payload: {
+          code: 'X-INF-1',
+          name: 'X INF 1',
+          grade: 'X',
+          phase: 'E',
+          educationLevel: 'SMK',
+        },
+      })
+    ).json().data;
+    const teacher = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/schools/${activeSchool.id}/teachers`,
+        headers,
+        payload: { name: 'Guru Informatika', teacherType: 'VOCATIONAL_TEACHER' },
+      })
+    ).json().data;
+    const academicYear = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/schools/${activeSchool.id}/academic-years`,
+        headers,
+        payload: {
+          name: '2026/2027',
+          startDate: '2026-07-01',
+          endDate: '2027-06-30',
+          isActive: true,
+        },
+      })
+    ).json().data;
+    const semester = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/schools/${activeSchool.id}/semesters`,
+        headers,
+        payload: {
+          academicYearId: academicYear.id,
+          type: 'ODD',
+          startDate: '2026-07-01',
+          endDate: '2026-12-20',
+          isActive: true,
+        },
+      })
+    ).json().data;
+    return {
+      activeSchool,
+      otherSchool,
+      subject,
+      otherSubject,
+      classroom,
+      teacher,
+      academicYear,
+      semester,
+    };
+  };
+
+  const documentPayload = (
+    base: Awaited<ReturnType<typeof createBaseData>>,
+    overrides: Row = {},
+  ) => ({
+    subjectId: base.subject.id,
+    classroomId: base.classroom.id,
+    teacherId: base.teacher.id,
+    academicYearId: base.academicYear.id,
+    semesterId: base.semester.id,
+    phase: 'E',
+    title: `${overrides.documentType ?? 'CP'} Informatika`,
+    documentType: 'CP',
+    content: { body: 'Konten dokumen' },
+    completionPercentage: 20,
+    ...overrides,
+  });
+
+  const createDocument = async (
+    app: TestApp,
+    headers: Record<string, string>,
+    base: Awaited<ReturnType<typeof createBaseData>>,
+    overrides: Row = {},
+  ) =>
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/documents',
+        headers,
+        payload: documentPayload(base, overrides),
+      })
+    ).json().data;
+
+  const createWorkflow = async (
+    app: TestApp,
+    headers: Record<string, string>,
+    base: Awaited<ReturnType<typeof createBaseData>>,
+  ) => {
+    const cp = await createDocument(app, headers, base, {
+      documentType: 'CP',
+      title: 'CP Informatika',
+    });
+    const acp = await createDocument(app, headers, base, {
+      documentType: 'ACP',
+      title: 'ACP Informatika',
+      sourceDocumentIds: [cp.id],
+    });
+    const tp = await createDocument(app, headers, base, {
+      documentType: 'TP',
+      title: 'TP Informatika',
+      sourceDocumentIds: [acp.id],
+    });
+    const atp = await createDocument(app, headers, base, {
+      documentType: 'ATP',
+      title: 'ATP Informatika',
+      sourceDocumentIds: [tp.id],
+    });
+    const prota = await createDocument(app, headers, base, {
+      documentType: 'PROTA',
+      title: 'PROTA Informatika',
+      sourceDocumentIds: [atp.id],
+      content: { unit: 'Unit 1', tp: ['TP 1'], semester: 'ODD', bulan: 'Juli', alokasiJp: 8 },
+    });
+    const prosem = await createDocument(app, headers, base, {
+      documentType: 'PROSEM',
+      title: 'PROSEM Informatika',
+      sourceDocumentIds: [prota.id],
+      content: {
+        bulan: 'Juli',
+        minggu: 1,
+        materi: 'Dasar',
+        tp: ['TP 1'],
+        alokasiJp: 4,
+        asesmen: 'Formatif',
+      },
+    });
+    const kktp = await createDocument(app, headers, base, {
+      documentType: 'KKTP',
+      title: 'KKTP Informatika',
+      sourceDocumentIds: [tp.id],
+      content: {
+        tp: ['TP 1'],
+        indikator: ['I1'],
+        kriteria: ['Tuntas'],
+        rubrik: ['Baik'],
+        interval: '75-100',
+      },
+    });
+    return { cp, acp, tp, atp, prota, prosem, kktp };
+  };
+
+  it('generator kode, uniqueness, dan filter tenant aktif bekerja', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN');
+    createTenantUser(base.otherSchool.id, 'SCHOOL_ADMIN', 'other.phase3@example.test');
+    const headers = authHeader(
+      await loginToken(app, 'school_admin.phase3@example.test', base.activeSchool.id),
+    );
+    const otherHeaders = authHeader(
+      await loginToken(app, 'other.phase3@example.test', base.otherSchool.id),
+    );
+
+    const first = await createDocument(app, headers, base, { documentType: 'CP' });
+    const second = await createDocument(app, headers, base, {
+      documentType: 'CP',
+      title: 'CP Informatika 2',
+    });
+    const ignoredRequestedCode = await app.inject({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers,
+      payload: documentPayload(base, {
+        documentType: 'CP',
+        code: 'MAPEL-INF-E-99',
+        title: 'Requested Code Informatika Ignored',
+      }),
+    });
+    const filtered = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents?documentType=CP&subjectId=${base.subject.id}&classroomId=${base.classroom.id}&phase=E&academicYearId=${base.academicYear.id}&semesterId=${base.semester.id}&educationLevel=SMK&search=Informatika`,
+      headers,
+    });
+    const otherTenant = await app.inject({
+      method: 'GET',
+      url: '/api/v1/documents',
+      headers: otherHeaders,
+    });
+
+    expect(first.code).toBe('CP-INF-E-01');
+    expect(second.code).toBe('CP-INF-E-02');
+    expect(ignoredRequestedCode.json().data.code).toBe('CP-INF-E-03');
+    expect(first.code).not.toContain('MAPEL');
+    expect(ignoredRequestedCode.json().data.code).not.toContain('MAPEL');
+    expect(filtered.json().meta.total).toBe(3);
+    expect(otherTenant.json().meta.total).toBe(0);
+    await app.close();
+  });
+
+  it('memvalidasi workflow, relasi UUID internal, ATP multi-TP, dan reorder relation', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'OPERATOR', 'operator.phase3@example.test');
+    const headers = authHeader(
+      await loginToken(app, 'operator.phase3@example.test', base.activeSchool.id),
+    );
+
+    const cp = await createDocument(app, headers, base, { documentType: 'CP' });
+    const invalidTp = await app.inject({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers,
+      payload: documentPayload(base, {
+        documentType: 'TP',
+        title: 'TP Invalid',
+        sourceDocumentIds: [cp.id],
+      }),
+    });
+    const acp = await createDocument(app, headers, base, {
+      documentType: 'ACP',
+      sourceDocumentIds: [cp.id],
+    });
+    const tpOne = await createDocument(app, headers, base, {
+      documentType: 'TP',
+      title: 'TP 1',
+      sourceDocumentIds: [acp.id],
+    });
+    const tpTwo = await createDocument(app, headers, base, {
+      documentType: 'TP',
+      title: 'TP 2',
+      sourceDocumentIds: [acp.id],
+    });
+    const atp = await createDocument(app, headers, base, {
+      documentType: 'ATP',
+      title: 'ATP Multi TP',
+      sourceDocumentIds: [tpOne.id, tpTwo.id],
+    });
+    const sources = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${atp.id}/sources`,
+      headers,
+    });
+    const relationId = sources.json().data[0].id;
+    const reordered = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/documents/${atp.id}/relations/reorder`,
+      headers,
+      payload: { relations: [{ relationId, sequence: 2 }] },
+    });
+    const kktp = await createDocument(app, headers, base, {
+      documentType: 'KKTP',
+      title: 'KKTP TP 1',
+      sourceDocumentIds: [tpOne.id],
+      content: {
+        tp: ['TP 1'],
+        indikator: ['I1'],
+        kriteria: ['Tuntas'],
+        rubrik: ['Baik'],
+        interval: '75-100',
+      },
+    });
+    const asesmen = await createDocument(app, headers, base, {
+      documentType: 'ASESMEN',
+      title: 'Asesmen TP 1',
+      sourceDocumentIds: [kktp.id, tpOne.id],
+      content: { formatif: ['Kuis'], sumatif: ['Tes'], soal: ['Soal'], kunci: ['Kunci'] },
+    });
+    const asesmenSources = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${asesmen.id}/sources`,
+      headers,
+    });
+    const deleteRequiredRelation = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/documents/${asesmen.id}/relations/${asesmenSources.json().data[0].id}`,
+      headers,
+    });
+
+    expect(invalidTp.statusCode).toBe(400);
+    expect(sources.json().data).toHaveLength(2);
+    expect(sources.json().data[0].sourceDocumentId).toBeTruthy();
+    expect(sources.json().data[0].sourceDocumentId).not.toBe(tpOne.code);
+    expect(reordered.statusCode).toBe(200);
+    expect(deleteRequiredRelation.statusCode).toBe(400);
+    expect(db.documentRelation.find((item) => item.id === relationId)?.sequence).toBe(2);
+    await app.close();
+  });
+
+  it('menjalankan submit review, revision, approval permission, approved read-only, delete parent block, dan restore', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'OPERATOR', 'operator.phase3@example.test');
+    createTenantUser(base.activeSchool.id, 'PRINCIPAL', 'principal.phase3@example.test');
+    const operatorHeaders = authHeader(
+      await loginToken(app, 'operator.phase3@example.test', base.activeSchool.id),
+    );
+    const principalHeaders = authHeader(
+      await loginToken(app, 'principal.phase3@example.test', base.activeSchool.id),
+    );
+    const workflow = await createWorkflow(app, operatorHeaders, base);
+
+    const submit = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${workflow.tp.id}/submit-review`,
+      headers: operatorHeaders,
+    });
+    const operatorApprove = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${workflow.tp.id}/approve`,
+      headers: operatorHeaders,
+    });
+    const revision = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${workflow.tp.id}/request-revision`,
+      headers: principalHeaders,
+      payload: { reason: 'Perbaiki tujuan.' },
+    });
+    await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${workflow.tp.id}/submit-review`,
+      headers: operatorHeaders,
+    });
+    const approved = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${workflow.tp.id}/approve`,
+      headers: principalHeaders,
+    });
+    const readOnly = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/documents/${workflow.tp.id}`,
+      headers: operatorHeaders,
+      payload: { title: 'Tidak Bisa Edit' },
+    });
+    await createDocument(app, operatorHeaders, base, {
+      documentType: 'RPP',
+      title: 'RPP Turunan PROSEM',
+      sourceDocumentIds: [workflow.prosem.id],
+    });
+    const deleteParent = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/documents/${workflow.prosem.id}`,
+      headers: operatorHeaders,
+    });
+    const draft = await createDocument(app, operatorHeaders, base, {
+      documentType: 'CP',
+      title: 'CP Soft Delete',
+    });
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/documents/${draft.id}`,
+      headers: operatorHeaders,
+    });
+    const restored = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/documents/${draft.id}/restore`,
+      headers: operatorHeaders,
+    });
+
+    expect(submit.json().data.status).toBe('REVIEW');
+    expect(operatorApprove.statusCode).toBe(403);
+    expect(revision.json().data.status).toBe('REVISION');
+    expect(approved.json().data.status).toBe('APPROVED');
+    expect(approved.json().data.approvedById).toBeTruthy();
+    expect(readOnly.statusCode).toBe(409);
+    expect(deleteParent.statusCode).toBe(409);
+    expect(deleted.json().data.deletedAt).toBeTruthy();
+    expect(restored.json().data.deletedAt).toBeNull();
+    expect(
+      db.documentStatusHistory.filter((item) => item.documentId === workflow.tp.id).length,
+    ).toBeGreaterThan(2);
+    await app.close();
+  });
+
+  it('menolak relasi lintas tenant dan jadwal mengajar bentrok', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN');
+    const headers = authHeader(
+      await loginToken(app, 'school_admin.phase3@example.test', base.activeSchool.id),
+    );
+    const cp = await createDocument(app, headers, base, { documentType: 'CP' });
+    const crossTenant = await app.inject({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers,
+      payload: documentPayload(base, {
+        documentType: 'ACP',
+        title: 'ACP Lintas Tenant',
+        subjectId: base.otherSubject.id,
+        sourceDocumentIds: [cp.id],
+      }),
+    });
+    const firstSchedule = await app.inject({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers,
+      payload: documentPayload(base, {
+        documentType: 'JADWAL_MENGAJAR',
+        title: 'Jadwal Senin',
+        content: { day: 'MONDAY', startTime: '08:00', endTime: '09:30', room: 'LAB-1' },
+      }),
+    });
+    const conflictSchedule = await app.inject({
+      method: 'POST',
+      url: '/api/v1/documents',
+      headers,
+      payload: documentPayload(base, {
+        documentType: 'JADWAL_MENGAJAR',
+        title: 'Jadwal Bentrok',
+        content: { day: 'MONDAY', startTime: '09:00', endTime: '10:00', room: 'LAB-1' },
+      }),
+    });
+
+    expect(crossTenant.statusCode).toBe(400);
+    expect(firstSchedule.statusCode).toBe(201);
+    expect(conflictSchedule.statusCode).toBe(409);
     await app.close();
   });
 });

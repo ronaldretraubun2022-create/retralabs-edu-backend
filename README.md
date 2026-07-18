@@ -1,6 +1,6 @@
 # RetraLabs Edu Backend
 
-Backend REST API untuk RetraLabs Edu. Phase 2 mencakup fondasi API, database PostgreSQL, multi-sekolah, multi-jenjang, CRUD master data, authentication, RBAC, tenant sekolah, soft delete, seed, dan test.
+Backend REST API untuk RetraLabs Edu. Phase 3 mencakup fondasi Phase 1/2 ditambah API Kurikulum dan Perangkat Ajar berbasis tenant sekolah aktif.
 
 ## Stack
 
@@ -103,6 +103,7 @@ src/
     classrooms/
     academic-years/
     semesters/
+    documents/
   tests/
 prisma/
   schema.prisma
@@ -117,12 +118,15 @@ prisma/
 - `Classroom`: kelas per sekolah, grade, fase, dan field SMK opsional.
 - `AcademicYear`: tahun ajaran per sekolah.
 - `Semester`: semester ganjil/genap per tahun ajaran dan sekolah.
+- `CurriculumDocument`: dokumen kurikulum dan perangkat ajar CP sampai Asesmen per tenant sekolah.
+- `DocumentRelation`: relasi sumber/turunan dokumen berbasis UUID internal.
+- `DocumentStatusHistory`: histori perubahan status review dan approval dokumen.
 - `User`: akun login internal.
 - `SchoolMembership`: role user per sekolah.
 - `RefreshSession`: sesi refresh token yang disimpan sebagai hash.
 - `PasswordResetToken`: token reset password sekali pakai yang disimpan sebagai hash.
 
-Semua relasi utama memakai UUID dan foreign key PostgreSQL.
+Semua relasi utama memakai UUID dan foreign key PostgreSQL. Kode dokumen hanya identifier unik per sekolah, bukan foreign key.
 
 ## Aturan Fase
 
@@ -226,6 +230,16 @@ Role assignment:
 - `SCHOOL_ADMIN` dapat memberi `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`, `GUEST`.
 - Role lain tidak dapat menaikkan role user.
 
+Permission dokumen:
+
+- `documents.read`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`
+- `documents.create`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
+- `documents.update`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
+- `documents.delete`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
+- `documents.review`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `SUPERVISOR`
+- `documents.approve`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`
+- `documents.archive`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`
+
 ### Tenant Sekolah
 
 Endpoint tenant wajib memakai header:
@@ -249,6 +263,79 @@ Semua endpoint `/tenant/*` mengambil tenant dari `activeSchoolId` di token, buka
 - `PATCH /tenant/teachers/:id/restore`
 
 Pola `/tenant/teachers` juga tersedia untuk `subjects`, `classrooms`, `academic-years`, dan `semesters`.
+
+### Documents
+
+Endpoint dokumen selalu memakai `activeSchoolId` dari token. `schoolId` dari body/query tidak dipakai sebagai sumber tenant.
+
+- `POST /documents`
+- `GET /documents`
+- `GET /documents/:id`
+- `PATCH /documents/:id`
+- `DELETE /documents/:id`
+- `PATCH /documents/:id/restore`
+- `POST /documents/:id/submit-review`
+- `POST /documents/:id/request-revision`
+- `POST /documents/:id/approve`
+- `POST /documents/:id/archive`
+- `GET /documents/:id/sources`
+- `GET /documents/:id/children`
+- `POST /documents/:id/relations`
+- `PATCH /documents/:id/relations/reorder`
+- `DELETE /documents/:id/relations/:relationId`
+
+Tipe dokumen: `CP`, `ACP`, `TP`, `ATP`, `PROTA`, `PROSEM`, `RPP`, `MODUL`, `KKTP`, `ASESMEN`, `JURNAL_MENGAJAR`, `DAFTAR_HADIR`, `REMEDIAL`, `PENGAYAAN`, `ANALISIS_MINGGU_EFEKTIF`, `JADWAL_MENGAJAR`, `CATATAN_PERKEMBANGAN`.
+
+Status: `DRAFT`, `REVIEW`, `REVISION`, `APPROVED`, `ARCHIVED`.
+
+Workflow utama:
+
+```text
+CP -> ACP -> TP -> ATP -> PROTA -> PROSEM -> RPP/MODUL -> KKTP -> ASESMEN
+```
+
+Aturan status:
+
+- Dokumen baru selalu `DRAFT`.
+- `DRAFT` dan `REVISION` dapat dikirim ke `REVIEW`.
+- `REVIEW` dapat menjadi `APPROVED` atau `REVISION`.
+- `APPROVED` dan `ARCHIVED` read-only.
+- Dokumen induk yang masih memiliki turunan tidak dapat dihapus.
+
+Generator kode:
+
+```text
+{TYPE}-{SUBJECT_CODE}-{PHASE}-{NUMBER}
+```
+
+Contoh: `TP-INF-E-04`, `ATP-INF-E-02`, `PROTA-INF-E-01`.
+Kode dibuat oleh server dari `activeSchoolId`, tipe dokumen, kode mapel, fase, dan nomor urut; `code` tidak menjadi input create.
+
+Contoh payload:
+
+```json
+{
+  "subjectId": "uuid-mapel",
+  "classroomId": "uuid-kelas",
+  "teacherId": "uuid-guru",
+  "academicYearId": "uuid-tahun-ajaran",
+  "semesterId": "uuid-semester",
+  "phase": "E",
+  "documentType": "MODUL",
+  "title": "Modul Ajar Informatika",
+  "sourceDocumentIds": ["uuid-prosem"],
+  "content": {
+    "tujuan": ["Memahami konsep dasar"],
+    "materi": ["Materi dasar"],
+    "modelPembelajaran": "Project based learning",
+    "kegiatan": ["Pembukaan", "Inti", "Penutup"],
+    "asesmen": ["Formatif"],
+    "remedial": ["Pendampingan"],
+    "pengayaan": ["Proyek mini"],
+    "refleksi": ["Jurnal belajar"]
+  }
+}
+```
 
 ### Users
 
@@ -319,7 +406,14 @@ Endpoint list mendukung:
 - `educationLevel`
 - `phase`
 - `includeDeleted`
+- `documentType`
+- `status`
+- `academicYearId`
+- `semesterId`
+- `subjectId`
+- `classroomId`
+- `teacherId`
 
-## Batasan Phase 2
+## Batasan Phase 3
 
-Belum mencakup workflow dokumen, upload file, pembayaran, AI Assistant, email, notifikasi, integrasi frontend, dan deployment production.
+Belum mencakup AI Assistant, pembayaran, upload file, export dokumen, integrasi frontend, email, notifikasi, dan deployment production.

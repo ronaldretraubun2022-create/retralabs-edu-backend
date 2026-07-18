@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: RetraLabs Edu Backend API
-  version: 0.2.0
-  description: Backend Phase 2 API untuk authentication, RBAC, tenant sekolah, user management, membership, dan endpoint master Phase 1.
+  version: 0.3.0
+  description: Backend Phase 3 API untuk authentication, RBAC, tenant sekolah, master data, kurikulum, dan perangkat ajar.
 servers:
   - url: http://localhost:3000/api/v1
 security:
@@ -14,6 +14,7 @@ tags:
   - name: Schools
   - name: Memberships
   - name: Tenant
+  - name: Documents
 paths:
   /health:
     get:
@@ -392,6 +393,158 @@ paths:
       responses:
         '200':
           description: Guru direstore.
+  /documents:
+    get:
+      tags: [Documents]
+      summary: Daftar dokumen tenant aktif dari activeSchoolId token.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Search'
+      responses:
+        '200':
+          description: Daftar dokumen tenant aktif.
+    post:
+      tags: [Documents]
+      summary: Buat dokumen di activeSchoolId dan generate kode server-side.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentRequest'
+      responses:
+        '201':
+          description: Dokumen dibuat.
+  /documents/{id}:
+    get:
+      tags: [Documents]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail dokumen tenant aktif.
+    patch:
+      tags: [Documents]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDocumentRequest'
+      responses:
+        '200':
+          description: Dokumen diupdate bila belum APPROVED/ARCHIVED.
+    delete:
+      tags: [Documents]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Dokumen soft-deleted bila tidak memiliki turunan.
+  /documents/{id}/restore:
+    patch:
+      tags: [Documents]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Dokumen direstore.
+  /documents/{id}/submit-review:
+    post:
+      tags: [Documents]
+      summary: Transisi DRAFT/REVISION ke REVIEW.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Dokumen masuk review.
+  /documents/{id}/request-revision:
+    post:
+      tags: [Documents]
+      summary: Transisi REVIEW ke REVISION.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Revisi diminta.
+  /documents/{id}/approve:
+    post:
+      tags: [Documents]
+      summary: Approve dokumen REVIEW. Perlu permission approve.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Dokumen APPROVED.
+  /documents/{id}/archive:
+    post:
+      tags: [Documents]
+      summary: Archive dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Dokumen ARCHIVED.
+  /documents/{id}/sources:
+    get:
+      tags: [Documents]
+      summary: Daftar relasi sumber dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Source relations.
+  /documents/{id}/children:
+    get:
+      tags: [Documents]
+      summary: Daftar relasi turunan dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Child relations.
+  /documents/{id}/relations:
+    post:
+      tags: [Documents]
+      summary: Tambah relasi sumber ke target dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentRelationRequest'
+      responses:
+        '201':
+          description: Relasi dibuat.
+  /documents/{id}/relations/reorder:
+    patch:
+      tags: [Documents]
+      summary: Reorder relasi sumber target dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Relasi diurutkan ulang.
+  /documents/{id}/relations/{relationId}:
+    delete:
+      tags: [Documents]
+      summary: Hapus relasi dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: relationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Relasi dihapus.
 components:
   securitySchemes:
     bearerAuth:
@@ -518,3 +671,115 @@ components:
         status:
           type: string
           enum: [ACTIVE, INACTIVE]
+    DocumentWorkflowStatus:
+      type: string
+      enum: [DRAFT, REVIEW, REVISION, APPROVED, ARCHIVED]
+    DocumentType:
+      type: string
+      enum:
+        - CP
+        - ACP
+        - TP
+        - ATP
+        - PROTA
+        - PROSEM
+        - RPP
+        - MODUL
+        - KKTP
+        - ASESMEN
+        - JURNAL_MENGAJAR
+        - DAFTAR_HADIR
+        - REMEDIAL
+        - PENGAYAAN
+        - ANALISIS_MINGGU_EFEKTIF
+        - JADWAL_MENGAJAR
+        - CATATAN_PERKEMBANGAN
+    DocumentRelationType:
+      type: string
+      enum: [DERIVED_FROM, REFERENCES, CONTAINS, ASSESSES, SCHEDULES]
+    CreateDocumentRequest:
+      type: object
+      required: [subjectId, phase, documentType, title]
+      properties:
+        academicYearId:
+          type: string
+          format: uuid
+        semesterId:
+          type: string
+          format: uuid
+        subjectId:
+          type: string
+          format: uuid
+        classroomId:
+          type: string
+          format: uuid
+        teacherId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        documentType:
+          $ref: '#/components/schemas/DocumentType'
+        phase:
+          type: string
+          enum: [A, B, C, D, E, F]
+        educationLevel:
+          type: string
+          enum: [SD, SMP, SMA, SMK]
+        completionPercentage:
+          type: integer
+          minimum: 0
+          maximum: 100
+        sourceDocumentIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+        content:
+          type: object
+          additionalProperties: true
+    UpdateDocumentRequest:
+      type: object
+      properties:
+        academicYearId:
+          type: string
+          format: uuid
+        semesterId:
+          type: string
+          format: uuid
+        subjectId:
+          type: string
+          format: uuid
+        classroomId:
+          type: string
+          format: uuid
+        teacherId:
+          type: string
+          format: uuid
+        title:
+          type: string
+        phase:
+          type: string
+          enum: [A, B, C, D, E, F]
+        educationLevel:
+          type: string
+          enum: [SD, SMP, SMA, SMK]
+        completionPercentage:
+          type: integer
+          minimum: 0
+          maximum: 100
+        content:
+          type: object
+          additionalProperties: true
+    CreateDocumentRelationRequest:
+      type: object
+      required: [sourceDocumentId]
+      properties:
+        sourceDocumentId:
+          type: string
+          format: uuid
+        relationType:
+          $ref: '#/components/schemas/DocumentRelationType'
+        sequence:
+          type: integer
+          minimum: 1

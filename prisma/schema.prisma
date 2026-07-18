@@ -82,6 +82,42 @@ enum SchoolRole {
   GUEST
 }
 
+enum DocumentType {
+  CP
+  ACP
+  TP
+  ATP
+  PROTA
+  PROSEM
+  RPP
+  MODUL
+  KKTP
+  ASESMEN
+  JURNAL_MENGAJAR
+  DAFTAR_HADIR
+  REMEDIAL
+  PENGAYAAN
+  ANALISIS_MINGGU_EFEKTIF
+  JADWAL_MENGAJAR
+  CATATAN_PERKEMBANGAN
+}
+
+enum DocumentWorkflowStatus {
+  DRAFT
+  REVIEW
+  REVISION
+  APPROVED
+  ARCHIVED
+}
+
+enum DocumentRelationType {
+  DERIVED_FROM
+  REFERENCES
+  CONTAINS
+  ASSESSES
+  SCHEDULES
+}
+
 model School {
   id                      String         @id @default(uuid()) @db.Uuid
   code                    String         @unique
@@ -104,13 +140,14 @@ model School {
   updatedAt               DateTime       @updatedAt
   deletedAt               DateTime?
 
-  teachers        Teacher[]
-  subjects        Subject[]
-  classrooms      Classroom[]
-  academicYears   AcademicYear[]
-  semesters       Semester[]
-  memberships     SchoolMembership[]
-  refreshSessions RefreshSession[]
+  teachers            Teacher[]
+  subjects            Subject[]
+  classrooms          Classroom[]
+  academicYears       AcademicYear[]
+  semesters           Semester[]
+  memberships         SchoolMembership[]
+  refreshSessions     RefreshSession[]
+  curriculumDocuments CurriculumDocument[]
 
   @@index([educationLevel])
   @@index([deletedAt])
@@ -132,9 +169,13 @@ model User {
   updatedAt           DateTime   @updatedAt
   deletedAt           DateTime?
 
-  memberships     SchoolMembership[]
-  refreshSessions RefreshSession[]
-  passwordResets  PasswordResetToken[]
+  memberships                 SchoolMembership[]
+  refreshSessions             RefreshSession[]
+  passwordResets              PasswordResetToken[]
+  curriculumDocumentsCreated  CurriculumDocument[]    @relation("CurriculumDocumentCreatedBy")
+  curriculumDocumentsUpdated  CurriculumDocument[]    @relation("CurriculumDocumentUpdatedBy")
+  curriculumDocumentsApproved CurriculumDocument[]    @relation("CurriculumDocumentApprovedBy")
+  documentStatusHistories     DocumentStatusHistory[]
 
   @@index([status, deletedAt])
   @@map("users")
@@ -212,8 +253,9 @@ model Teacher {
   updatedAt             DateTime          @updatedAt
   deletedAt             DateTime?
 
-  school             School      @relation(fields: [schoolId], references: [id], onDelete: Restrict)
-  homeroomClassrooms Classroom[]
+  school              School               @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  homeroomClassrooms  Classroom[]
+  curriculumDocuments CurriculumDocument[]
 
   @@unique([schoolId, employeeNumber])
   @@index([schoolId, deletedAt])
@@ -236,7 +278,8 @@ model Subject {
   updatedAt      DateTime        @updatedAt
   deletedAt      DateTime?
 
-  school School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  school              School               @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  curriculumDocuments CurriculumDocument[]
 
   @@unique([schoolId, code])
   @@index([schoolId, educationLevel, phase])
@@ -261,8 +304,9 @@ model Classroom {
   updatedAt              DateTime       @updatedAt
   deletedAt              DateTime?
 
-  school          School   @relation(fields: [schoolId], references: [id], onDelete: Restrict)
-  homeroomTeacher Teacher? @relation(fields: [homeroomTeacherId], references: [id], onDelete: SetNull)
+  school              School               @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  homeroomTeacher     Teacher?             @relation(fields: [homeroomTeacherId], references: [id], onDelete: SetNull)
+  curriculumDocuments CurriculumDocument[]
 
   @@unique([schoolId, code])
   @@index([schoolId, educationLevel, phase])
@@ -281,8 +325,9 @@ model AcademicYear {
   updatedAt DateTime  @updatedAt
   deletedAt DateTime?
 
-  school    School     @relation(fields: [schoolId], references: [id], onDelete: Restrict)
-  semesters Semester[]
+  school              School               @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  semesters           Semester[]
+  curriculumDocuments CurriculumDocument[]
 
   @@unique([schoolId, name])
   @@index([schoolId, isActive])
@@ -302,11 +347,95 @@ model Semester {
   updatedAt      DateTime     @updatedAt
   deletedAt      DateTime?
 
-  academicYear AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
-  school       School       @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  academicYear        AcademicYear         @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
+  school              School               @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  curriculumDocuments CurriculumDocument[]
 
   @@unique([academicYearId, type])
   @@index([schoolId, isActive])
   @@index([schoolId, deletedAt])
   @@map("semesters")
+}
+
+model CurriculumDocument {
+  id                   String                 @id @default(uuid()) @db.Uuid
+  schoolId             String                 @db.Uuid
+  teacherId            String?                @db.Uuid
+  subjectId            String                 @db.Uuid
+  classroomId          String?                @db.Uuid
+  academicYearId       String?                @db.Uuid
+  semesterId           String?                @db.Uuid
+  educationLevel       EducationLevel
+  phase                Phase
+  documentType         DocumentType
+  code                 String
+  sequenceNumber       Int
+  title                String
+  status               DocumentWorkflowStatus @default(DRAFT)
+  content              Json                   @default("{}")
+  completionPercentage Int                    @default(0)
+  createdById          String?                @db.Uuid
+  updatedById          String?                @db.Uuid
+  approvedById         String?                @db.Uuid
+  approvedAt           DateTime?
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+  deletedAt            DateTime?
+
+  school          School                  @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  teacher         Teacher?                @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+  subject         Subject                 @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  classroom       Classroom?              @relation(fields: [classroomId], references: [id], onDelete: SetNull)
+  academicYear    AcademicYear?           @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
+  semester        Semester?               @relation(fields: [semesterId], references: [id], onDelete: SetNull)
+  createdBy       User?                   @relation("CurriculumDocumentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy       User?                   @relation("CurriculumDocumentUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  approvedBy      User?                   @relation("CurriculumDocumentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  sourceRelations DocumentRelation[]      @relation("DocumentRelationSource")
+  targetRelations DocumentRelation[]      @relation("DocumentRelationTarget")
+  statusHistories DocumentStatusHistory[]
+
+  @@unique([schoolId, code])
+  @@unique([schoolId, documentType, subjectId, phase, sequenceNumber])
+  @@index([schoolId, documentType, status, deletedAt])
+  @@index([schoolId, teacherId])
+  @@index([schoolId, subjectId, phase])
+  @@index([schoolId, classroomId])
+  @@index([schoolId, academicYearId, semesterId])
+  @@index([schoolId, educationLevel])
+  @@map("curriculum_documents")
+}
+
+model DocumentRelation {
+  id               String               @id @default(uuid()) @db.Uuid
+  sourceDocumentId String               @db.Uuid
+  targetDocumentId String               @db.Uuid
+  relationType     DocumentRelationType
+  sequence         Int                  @default(1)
+  createdAt        DateTime             @default(now())
+
+  sourceDocument CurriculumDocument @relation("DocumentRelationSource", fields: [sourceDocumentId], references: [id], onDelete: Cascade)
+  targetDocument CurriculumDocument @relation("DocumentRelationTarget", fields: [targetDocumentId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceDocumentId, targetDocumentId, relationType])
+  @@index([sourceDocumentId, sequence])
+  @@index([targetDocumentId, relationType])
+  @@map("document_relations")
+}
+
+model DocumentStatusHistory {
+  id          String                  @id @default(uuid()) @db.Uuid
+  documentId  String                  @db.Uuid
+  fromStatus  DocumentWorkflowStatus?
+  toStatus    DocumentWorkflowStatus
+  changedById String?                 @db.Uuid
+  reason      String?
+  createdAt   DateTime                @default(now())
+
+  document  CurriculumDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  changedBy User?              @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([documentId, createdAt])
+  @@index([changedById])
+  @@map("document_status_histories")
 }

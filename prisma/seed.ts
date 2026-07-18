@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import type { SchoolRole } from '@prisma/client';
 import { PrismaClient } from '@prisma/client';
 import { hashPassword, passwordNeedsRehash } from '../src/modules/auth/password.js';
@@ -191,7 +192,12 @@ const upsertMembership = (userId: string, schoolId: string, role: SchoolRole) =>
   });
 
 const run = async () => {
-  await upsertSeedUser('admin@retralabs.edu', 'RetraLabs Edu Super Admin', seedAdminPassword, 'SUPER_ADMIN');
+  await upsertSeedUser(
+    'admin@retralabs.edu',
+    'RetraLabs Edu Super Admin',
+    seedAdminPassword,
+    'SUPER_ADMIN',
+  );
   const owner = await upsertSeedUser(seedOwnerEmail, 'RetraLabs Edu Owner', seedOwnerPassword);
 
   for (const [schoolIndex, schoolSeed] of schools.entries()) {
@@ -297,7 +303,7 @@ const run = async () => {
     });
 
     await prisma.semester.updateMany({ where: { schoolId: school.id }, data: { isActive: false } });
-    await prisma.semester.upsert({
+    const oddSemester = await prisma.semester.upsert({
       where: { academicYearId_type: { academicYearId: academicYear.id, type: 'ODD' } },
       update: {
         schoolId: school.id,
@@ -333,6 +339,220 @@ const run = async () => {
         isActive: false,
       },
     });
+
+    const primarySubject = await prisma.subject.findUnique({
+      where: {
+        schoolId_code: {
+          schoolId: school.id,
+          code: subjectSeeds[school.educationLevel][0].code,
+        },
+      },
+    });
+    const primaryClassroom = await prisma.classroom.findUnique({
+      where: {
+        schoolId_code: {
+          schoolId: school.id,
+          code: classroomSeeds[school.educationLevel][0].code,
+        },
+      },
+    });
+
+    if (school.educationLevel === 'SMK' && primarySubject && primaryClassroom) {
+      const commonDocument = {
+        schoolId: school.id,
+        teacherId: teacher.id,
+        subjectId: primarySubject.id,
+        classroomId: primaryClassroom.id,
+        academicYearId: academicYear.id,
+        semesterId: oddSemester.id,
+        educationLevel: school.educationLevel,
+        phase: primaryClassroom.phase,
+        status: 'APPROVED' as const,
+        completionPercentage: 100,
+        approvedById: owner.id,
+        approvedAt: new Date('2026-07-18'),
+        deletedAt: null,
+      };
+      const documentSeeds = [
+        {
+          documentType: 'CP' as const,
+          sequenceNumber: 1,
+          title: `CP ${primarySubject.name}`,
+          content: {
+            capaian: [`Capaian pembelajaran ${primarySubject.name} fase ${primaryClassroom.phase}`],
+          },
+        },
+        {
+          documentType: 'ACP' as const,
+          sequenceNumber: 1,
+          title: `ACP ${primarySubject.name}`,
+          content: { analisis: [`Analisis capaian pembelajaran ${primarySubject.name}`] },
+        },
+        {
+          documentType: 'TP' as const,
+          sequenceNumber: 1,
+          title: `TP ${primarySubject.name}`,
+          content: { tujuan: [`Peserta didik memahami konsep inti ${primarySubject.name}.`] },
+        },
+        {
+          documentType: 'ATP' as const,
+          sequenceNumber: 1,
+          title: `ATP ${primarySubject.name}`,
+          content: { alur: [`Alur tujuan pembelajaran ${primarySubject.name}.`] },
+        },
+        {
+          documentType: 'PROTA' as const,
+          sequenceNumber: 1,
+          title: `Program Tahunan ${primarySubject.name}`,
+          content: { unit: 'Unit 1', tp: ['TP 1'], semester: 'ODD', bulan: 'Juli', alokasiJp: 8 },
+        },
+        {
+          documentType: 'PROSEM' as const,
+          sequenceNumber: 1,
+          title: `Program Semester ${primarySubject.name}`,
+          content: {
+            bulan: 'Juli',
+            minggu: 1,
+            materi: 'Dasar',
+            tp: ['TP 1'],
+            alokasiJp: 4,
+            asesmen: 'Formatif',
+          },
+        },
+        {
+          documentType: 'RPP' as const,
+          sequenceNumber: 1,
+          title: `RPP ${primarySubject.name}`,
+          content: {
+            tujuan: ['Memahami konsep dasar'],
+            materi: ['Materi dasar'],
+            modelPembelajaran: 'Problem based learning',
+            kegiatan: ['Pembukaan', 'Inti', 'Penutup'],
+            asesmen: ['Formatif'],
+            remedial: ['Pendampingan'],
+            pengayaan: ['Proyek mini'],
+            refleksi: ['Refleksi peserta didik'],
+          },
+        },
+        {
+          documentType: 'MODUL' as const,
+          sequenceNumber: 1,
+          title: `Modul Ajar ${primarySubject.name}`,
+          content: {
+            tujuan: ['Menguasai kompetensi dasar'],
+            materi: ['Materi modul'],
+            modelPembelajaran: 'Project based learning',
+            kegiatan: ['Eksplorasi', 'Praktik', 'Refleksi'],
+            asesmen: ['Produk'],
+            remedial: ['Latihan ulang'],
+            pengayaan: ['Studi kasus'],
+            refleksi: ['Jurnal belajar'],
+          },
+        },
+        {
+          documentType: 'KKTP' as const,
+          sequenceNumber: 1,
+          title: `KKTP ${primarySubject.name}`,
+          content: {
+            tp: ['TP 1'],
+            indikator: ['Indikator 1'],
+            kriteria: ['Tuntas'],
+            rubrik: ['Baik'],
+            interval: '75-100',
+          },
+        },
+        {
+          documentType: 'ASESMEN' as const,
+          sequenceNumber: 1,
+          title: `Asesmen ${primarySubject.name}`,
+          content: {
+            diagnostik: [],
+            formatif: ['Kuis'],
+            sumatif: ['Tes akhir'],
+            praktik: ['Praktik'],
+            proyek: ['Proyek'],
+            portofolio: [],
+            kisiKisi: ['Kisi-kisi'],
+            soal: ['Soal 1'],
+            kunci: ['Kunci 1'],
+            rubrik: ['Rubrik'],
+          },
+        },
+      ];
+      const seededDocuments: Record<string, { id: string }> = {};
+      for (const documentSeed of documentSeeds) {
+        const code = `${documentSeed.documentType}-${primarySubject.code}-${primaryClassroom.phase}-${String(
+          documentSeed.sequenceNumber,
+        ).padStart(2, '0')}`;
+        const document = await prisma.curriculumDocument.upsert({
+          where: { schoolId_code: { schoolId: school.id, code } },
+          update: {
+            ...commonDocument,
+            documentType: documentSeed.documentType,
+            code,
+            sequenceNumber: documentSeed.sequenceNumber,
+            title: documentSeed.title,
+            content: documentSeed.content,
+          },
+          create: {
+            ...commonDocument,
+            documentType: documentSeed.documentType,
+            code,
+            sequenceNumber: documentSeed.sequenceNumber,
+            title: documentSeed.title,
+            content: documentSeed.content,
+            createdById: owner.id,
+            updatedById: owner.id,
+          },
+        });
+        seededDocuments[documentSeed.documentType] = document;
+        const existingHistory = await prisma.documentStatusHistory.findFirst({
+          where: { documentId: document.id, toStatus: 'APPROVED' },
+        });
+        if (!existingHistory) {
+          await prisma.documentStatusHistory.create({
+            data: {
+              documentId: document.id,
+              fromStatus: null,
+              toStatus: 'APPROVED',
+              changedById: owner.id,
+              reason: 'Seed dokumen kurikulum SMK.',
+            },
+          });
+        }
+      }
+
+      const relations = [
+        ['CP', 'ACP'],
+        ['ACP', 'TP'],
+        ['TP', 'ATP'],
+        ['ATP', 'PROTA'],
+        ['PROTA', 'PROSEM'],
+        ['PROSEM', 'RPP'],
+        ['PROSEM', 'MODUL'],
+        ['TP', 'KKTP'],
+        ['KKTP', 'ASESMEN'],
+        ['TP', 'ASESMEN'],
+      ] as const;
+      for (const [sourceType, targetType] of relations) {
+        await prisma.documentRelation.upsert({
+          where: {
+            sourceDocumentId_targetDocumentId_relationType: {
+              sourceDocumentId: seededDocuments[sourceType].id,
+              targetDocumentId: seededDocuments[targetType].id,
+              relationType: 'DERIVED_FROM',
+            },
+          },
+          update: { sequence: targetType === 'ASESMEN' && sourceType === 'TP' ? 2 : 1 },
+          create: {
+            sourceDocumentId: seededDocuments[sourceType].id,
+            targetDocumentId: seededDocuments[targetType].id,
+            relationType: 'DERIVED_FROM',
+            sequence: targetType === 'ASESMEN' && sourceType === 'TP' ? 2 : 1,
+          },
+        });
+      }
+    }
   }
 };
 

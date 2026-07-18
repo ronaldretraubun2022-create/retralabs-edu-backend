@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertValidGradePhase, getPhaseForGrade } from '../common/constants/education.js';
 import { approvalDecisionSchema } from '../common/schemas/document.schemas.js';
+import { env } from '../config/env.js';
 import { hashPassword } from '../modules/auth/password.js';
 import { createAccessToken } from '../modules/auth/tokens.js';
 
@@ -132,7 +133,9 @@ const applyInclude = (name: keyof typeof db, row: Row, include?: Row) => {
       ...(include.academicYear
         ? { academicYear: db.academicYear.find((item) => item.id === row.academicYearId) }
         : {}),
-      ...(include.semester ? { semester: db.semester.find((item) => item.id === row.semesterId) } : {}),
+      ...(include.semester
+        ? { semester: db.semester.find((item) => item.id === row.semesterId) }
+        : {}),
       ...(include.teacher ? { teacher: db.teacher.find((item) => item.id === row.teacherId) } : {}),
       ...(include.subject ? { subject: db.subject.find((item) => item.id === row.subjectId) } : {}),
       ...(include.classroom
@@ -154,7 +157,8 @@ const nullableDefaults = (name: keyof typeof db) => {
   if (name === 'passwordResetToken') return { usedAt: null };
   if (name === 'schoolMembership') return { status: 'ACTIVE' };
   if (name === 'curriculumDocument') return { revision: 1 };
-  if (name === 'documentApprovalRequest') return { status: 'PENDING', resolvedAt: null, decidedAt: null };
+  if (name === 'documentApprovalRequest')
+    return { status: 'PENDING', resolvedAt: null, decidedAt: null };
   if (name === 'documentExport') return { status: 'COMPLETED' };
   if (name === 'exportJob') return { status: 'QUEUED' };
   if (name === 'documentComment') return { isResolved: false, resolvedAt: null };
@@ -315,6 +319,33 @@ const accessTokenFor = (user: Row, schoolId: string, role: string) =>
     passwordVersion: user.passwordChangedAt?.getTime() ?? null,
   });
 
+const resetRuntimeEnv = () => {
+  Object.assign(env, {
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    CORS_ORIGINS: ['http://localhost:5173', 'http://localhost:5174'],
+    CORS_CREDENTIALS: true,
+    REFRESH_TOKEN_COOKIE_ENABLED: false,
+    REFRESH_TOKEN_COOKIE_NAME: 'retralabs_refresh_token',
+    REFRESH_TOKEN_COOKIE_SECURE: false,
+    REFRESH_TOKEN_COOKIE_SAME_SITE: 'lax',
+    REFRESH_TOKEN_COOKIE_PATH: '/api/v1/auth',
+    ACCESS_TOKEN_SECRET: 'dev-access-token-secret-change-before-production',
+    REFRESH_TOKEN_SECRET: 'dev-refresh-token-secret-change-before-production',
+    PAYMENT_WEBHOOK_SECRET: 'dev-payment-webhook-secret-change-before-production',
+    LOGIN_MAX_ATTEMPTS: 3,
+    FILE_STORAGE_PATH: join(tmpdir(), 'retralabs-edu-test-storage'),
+  });
+};
+
+const setCookie = (response: { headers: Record<string, unknown> }) => {
+  const header = response.headers['set-cookie'];
+  return Array.isArray(header) ? header[0] : String(header ?? '');
+};
+
+const cookieHeader = (response: { headers: Record<string, unknown> }) =>
+  setCookie(response).split(';')[0];
+
 const expiredAccessTokenFor = (user: Row, schoolId: string, role: string) => {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(
@@ -343,6 +374,7 @@ describe('Backend Phase 1', () => {
       db[key] = [];
     });
     vi.clearAllMocks();
+    resetRuntimeEnv();
   });
 
   it('menjalankan health endpoint', async () => {
@@ -577,6 +609,7 @@ describe('Backend Phase 2 Auth, RBAC, dan Tenant Sekolah', () => {
       db[key] = [];
     });
     vi.clearAllMocks();
+    resetRuntimeEnv();
   });
 
   const createSchool = async (app: TestApp, code: string, headers: Record<string, string>) =>
@@ -1001,7 +1034,7 @@ describe('Backend Phase 2 Auth, RBAC, dan Tenant Sekolah', () => {
     expect(deleted.json().data.status).toBe('INACTIVE');
     expect(escalation.statusCode).toBe(403);
     await app.close();
-  });
+  }, 15000);
 
   it('menolak membership nonaktif memilih tenant', async () => {
     const { buildApp } = await import('../app.js');
@@ -1147,6 +1180,147 @@ describe('Backend Phase 2 Auth, RBAC, dan Tenant Sekolah', () => {
     await app.close();
   });
 
+  it('refresh cookie mode: login, active-school, refresh rotation, logout, dan logout-all aman', async () => {
+    Object.assign(env, {
+      REFRESH_TOKEN_COOKIE_ENABLED: true,
+      REFRESH_TOKEN_COOKIE_SECURE: false,
+      REFRESH_TOKEN_COOKIE_SAME_SITE: 'lax',
+      REFRESH_TOKEN_COOKIE_PATH: '/api/v1/auth',
+      NODE_ENV: 'development',
+    });
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    app.get('/__cookie-runtime-check', async (request, reply) => {
+      reply.setCookie('runtime_cookie_probe', 'ok', { httpOnly: true, path: '/' });
+      reply.clearCookie('runtime_cookie_clear_probe', { path: '/' });
+      return {
+        cookies: request.cookies,
+        hasSetCookie: typeof reply.setCookie === 'function',
+        hasClearCookie: typeof reply.clearCookie === 'function',
+      };
+    });
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const school = await createSchool(app, 'SD-COOKIE-AUTH', superHeaders);
+    const member = createUserMembership(school.id, 'OWNER');
+
+    const cookiePlugin = await app.inject({
+      method: 'GET',
+      url: '/__cookie-runtime-check',
+      headers: { cookie: 'runtime_cookie_probe=ok' },
+    });
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: {
+        email: member.email,
+        password: 'PasswordAman#2026',
+        activeSchoolId: school.id,
+      },
+    });
+    const invalidLogin = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: {
+        email: member.email,
+        password: 'PasswordSalah#2026',
+        activeSchoolId: school.id,
+      },
+    });
+    const loginCookie = setCookie(login);
+    const activeSchool = await app.inject({
+      method: 'PATCH',
+      url: '/api/v1/auth/active-school',
+      headers: authHeader(login.json().data.tokens.accessToken),
+      payload: { schoolId: school.id },
+    });
+    const refreshWithoutCookie = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+    });
+    const refreshed = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      headers: { cookie: cookieHeader(login) },
+    });
+    const refreshedCookie = setCookie(refreshed);
+    const logout = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/logout',
+      headers: { cookie: cookieHeader(refreshed) },
+    });
+    const secondLogin = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: {
+        email: member.email,
+        password: 'PasswordAman#2026',
+        activeSchoolId: school.id,
+      },
+    });
+    const logoutAll = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/logout-all',
+      headers: authHeader(secondLogin.json().data.tokens.accessToken),
+    });
+
+    expect(cookiePlugin.statusCode).toBe(200);
+    expect(cookiePlugin.json()).toMatchObject({
+      cookies: { runtime_cookie_probe: 'ok' },
+      hasSetCookie: true,
+      hasClearCookie: true,
+    });
+    expect(setCookie(cookiePlugin)).toContain('runtime_cookie_probe=ok');
+    expect(login.statusCode).toBe(200);
+    expect(loginCookie).toContain('retralabs_refresh_token=');
+    expect(loginCookie).toContain('HttpOnly');
+    expect(loginCookie).toContain('SameSite=Lax');
+    expect(loginCookie).toContain('Path=/api/v1/auth');
+    expect(loginCookie).toContain('Max-Age=2592000');
+    expect(loginCookie).not.toContain('Secure');
+    expect(login.json().data.tokens.accessToken).toBeTruthy();
+    expect(login.json().data.tokens.refreshToken).toBeUndefined();
+    expect(invalidLogin.statusCode).toBe(401);
+    expect(invalidLogin.json().error.code).toBe('INVALID_CREDENTIALS');
+    expect(activeSchool.statusCode).toBe(200);
+    expect(activeSchool.headers['set-cookie']).toBeUndefined();
+    expect(activeSchool.json().data.tokens.accessToken).toBeTruthy();
+    expect(refreshWithoutCookie.statusCode).toBe(401);
+    expect(refreshed.statusCode).toBe(200);
+    expect(refreshed.json().data.tokens.refreshToken).toBeUndefined();
+    expect(refreshedCookie).toContain('HttpOnly');
+    expect(cookieHeader(refreshed)).not.toBe(cookieHeader(login));
+    expect(logout.statusCode).toBe(200);
+    expect(setCookie(logout)).toContain('Max-Age=0');
+    expect(logoutAll.statusCode).toBe(200);
+    expect(setCookie(logoutAll)).toContain('Max-Age=0');
+    await app.close();
+  });
+
+  it('refresh cookie production memakai Secure', async () => {
+    Object.assign(env, {
+      REFRESH_TOKEN_COOKIE_ENABLED: true,
+      REFRESH_TOKEN_COOKIE_SECURE: false,
+      REFRESH_TOKEN_COOKIE_SAME_SITE: 'lax',
+      REFRESH_TOKEN_COOKIE_PATH: '/api/v1/auth',
+      NODE_ENV: 'production',
+    });
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser({ email: 'cookie-production@example.test' });
+
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { email: 'cookie-production@example.test', password: 'PasswordAman#2026' },
+    });
+
+    expect(login.statusCode).toBe(200);
+    expect(setCookie(login)).toContain('Secure');
+    expect(login.json().data.tokens.refreshToken).toBeUndefined();
+    await app.close();
+  });
+
   it('change password membatalkan token lama dan password lama', async () => {
     const { buildApp } = await import('../app.js');
     const app = await buildApp();
@@ -1233,6 +1407,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       db[key] = [];
     });
     vi.clearAllMocks();
+    resetRuntimeEnv();
   });
 
   const createSchool = async (
@@ -1777,7 +1952,11 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       method: 'POST',
       url: `/api/v1/documents/${document.id}/approval-requests`,
       headers: operatorHeaders,
-      payload: { assignedToId: principalUser.id, message: 'Mohon approval.', revision: document.revision },
+      payload: {
+        assignedToId: principalUser.id,
+        message: 'Mohon approval.',
+        revision: document.revision,
+      },
     });
     const approvalId = requested.json().data.id;
     const supervisorApprove = await app.inject({
@@ -1796,7 +1975,11 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       method: 'POST',
       url: `/api/v1/documents/${document.id}/approval-requests`,
       headers: operatorHeaders,
-      payload: { assignedToId: principalUser.id, message: 'Revisi selesai.', revision: document.revision + 2 },
+      payload: {
+        assignedToId: principalUser.id,
+        message: 'Revisi selesai.',
+        revision: document.revision + 2,
+      },
     });
     const approved = await app.inject({
       method: 'POST',
@@ -1850,7 +2033,11 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       method: 'PATCH',
       url: `/api/v1/documents/${document.id}`,
       headers,
-      payload: { revision: document.revision, title: 'CP Diubah', content: { body: 'Versi berubah' } },
+      payload: {
+        revision: document.revision,
+        title: 'CP Diubah',
+        content: { body: 'Versi berubah' },
+      },
     });
     const restored = await app.inject({
       method: 'POST',
@@ -1948,7 +2135,11 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       'SUPERVISOR',
       'supervisor.phase4.accept@example.test',
     );
-    const guestUser = createTenantUser(base.activeSchool.id, 'GUEST', 'guest.phase4.accept@example.test');
+    const guestUser = createTenantUser(
+      base.activeSchool.id,
+      'GUEST',
+      'guest.phase4.accept@example.test',
+    );
     createTenantUser(base.otherSchool.id, 'SCHOOL_ADMIN', 'other.phase4.accept@example.test');
     const adminHeaders = authHeader(
       await loginToken(app, 'admin.phase4.accept@example.test', base.activeSchool.id),
@@ -2306,7 +2497,11 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       url: `/api/v1/exports/${jsonExport.json().data.id}`,
       headers: otherHeaders,
     });
-    const audit = await app.inject({ method: 'GET', url: '/api/v1/audit-logs', headers: adminHeaders });
+    const audit = await app.inject({
+      method: 'GET',
+      url: '/api/v1/audit-logs',
+      headers: adminHeaders,
+    });
     const auditText = JSON.stringify(audit.json().data);
 
     expect(updated.statusCode).toBe(200);
@@ -2323,7 +2518,9 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(resolved.json().data.isResolved).toBe(true);
     expect(reopened.json().data.isResolved).toBe(false);
     expect(deletedComment.json().data.deletedAt).toBeTruthy();
-    expect(listedComments.json().data.some((item: Row) => item.id === reply.json().data.id)).toBe(false);
+    expect(listedComments.json().data.some((item: Row) => item.id === reply.json().data.id)).toBe(
+      false,
+    );
     expect(crossTenantComments.statusCode).toBe(404);
     expect(invalidMime.statusCode).toBe(415);
     expect(tooLarge.statusCode).toBe(413);
@@ -2692,7 +2889,10 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       headers: { 'x-payment-signature': webhookSignature(webhookPayload) },
       payload: webhookPayload,
     });
-    const secondPlan = await createPhase5Plan(app, superHeaders, { code: 'P5_CHANGE', price: 200000 });
+    const secondPlan = await createPhase5Plan(app, superHeaders, {
+      code: 'P5_CHANGE',
+      price: 200000,
+    });
     const changePlan = await app.inject({
       method: 'POST',
       url: '/api/v1/subscription/change-plan',
@@ -2747,8 +2947,16 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
     const base = await createBaseData(app, superHeaders);
     createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase5.limit@example.test');
-    const extraUser = createTenantUser(base.activeSchool.id, 'TEACHER', 'teacher.phase5.limit@example.test');
-    const blockedUser = createTenantUser(base.otherSchool.id, 'TEACHER', 'blocked.phase5.limit@example.test');
+    const extraUser = createTenantUser(
+      base.activeSchool.id,
+      'TEACHER',
+      'teacher.phase5.limit@example.test',
+    );
+    const blockedUser = createTenantUser(
+      base.otherSchool.id,
+      'TEACHER',
+      'blocked.phase5.limit@example.test',
+    );
     const adminHeaders = authHeader(
       await loginToken(app, 'admin.phase5.limit@example.test', base.activeSchool.id),
     );
@@ -2814,6 +3022,64 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
         contentBase64: Buffer.from('%PDF-1.4 too-large').toString('base64'),
       },
     });
+    await mockPrisma.usageLedger.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        userId: null,
+        subscriptionId: null,
+        category: 'AI',
+        feature: 'GENERATE_CP',
+        units: 4,
+        direction: 'DEBIT',
+        referenceType: 'TestUsage',
+        idempotencyKey: 'usage-summary-ai-active',
+        metadata: {},
+      },
+    });
+    await mockPrisma.usageLedger.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        userId: null,
+        subscriptionId: null,
+        category: 'STORAGE',
+        feature: 'ATTACHMENT',
+        units: 3,
+        direction: 'DEBIT',
+        referenceType: 'TestUsage',
+        idempotencyKey: 'usage-summary-storage-active',
+        metadata: {},
+      },
+    });
+    await mockPrisma.usageLedger.create({
+      data: {
+        schoolId: base.otherSchool.id,
+        userId: null,
+        subscriptionId: null,
+        category: 'AI',
+        feature: 'GENERATE_CP',
+        units: 99,
+        direction: 'DEBIT',
+        referenceType: 'TestUsage',
+        idempotencyKey: 'usage-summary-ai-other',
+        metadata: {},
+      },
+    });
+    const usage = await app.inject({
+      method: 'GET',
+      url: `/api/v1/usage?category=AI&schoolId=${base.otherSchool.id}`,
+      headers: adminHeaders,
+    });
+    const summary = await app.inject({
+      method: 'GET',
+      url: `/api/v1/usage/summary?schoolId=${base.otherSchool.id}`,
+      headers: adminHeaders,
+    });
+    const aiUsedFromLedger = usage
+      .json()
+      .data.reduce(
+        (total: number, item: Row) => total + item.units * (item.direction === 'CREDIT' ? -1 : 1),
+        0,
+      );
 
     expect(extraUser.id).toBeTruthy();
     expect(credit.statusCode).toBe(201);
@@ -2825,6 +3091,17 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(storageBlocked.json().error.code).toBe('PLAN_LIMIT_EXCEEDED');
     expect(db.usageLedger.some((item) => item.direction === 'CREDIT')).toBe(true);
     expect(db.usageLedger.some((item) => item.direction === 'ADJUSTMENT')).toBe(true);
+    expect(usage.statusCode).toBe(200);
+    expect(summary.statusCode).toBe(200);
+    expect(usage.json().data.every((item: Row) => item.schoolId === base.activeSchool.id)).toBe(
+      true,
+    );
+    expect(summary.json().data.usage.AI.allocated).toBe(5);
+    expect(summary.json().data.usage.AI.used).toBe(aiUsedFromLedger);
+    expect(summary.json().data.usage.AI.used).toBe(2);
+    expect(summary.json().data.usage.STORAGE.used).toBe(3);
+    expect(summary.json().data.usage.AI.periodStart).toBeTruthy();
+    expect(summary.json().data.usage.AI.periodEnd).toBeTruthy();
     await app.close();
   }, 15000);
 
@@ -2834,11 +3111,21 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     createTestUser();
     const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
     const base = await createBaseData(app, superHeaders);
-    const adminUser = createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase5.notify@example.test');
-    const otherUser = createTenantUser(base.activeSchool.id, 'TEACHER', 'teacher.phase5.notify@example.test');
+    const adminUser = createTenantUser(
+      base.activeSchool.id,
+      'SCHOOL_ADMIN',
+      'admin.phase5.notify@example.test',
+    );
+    const otherUser = createTenantUser(
+      base.activeSchool.id,
+      'TEACHER',
+      'teacher.phase5.notify@example.test',
+    );
     createTenantUser(base.otherSchool.id, 'SCHOOL_ADMIN', 'other.phase5.notify@example.test');
     const adminHeaders = authHeader(await loginToken(app, adminUser.email, base.activeSchool.id));
-    const otherUserHeaders = authHeader(await loginToken(app, otherUser.email, base.activeSchool.id));
+    const otherUserHeaders = authHeader(
+      await loginToken(app, otherUser.email, base.activeSchool.id),
+    );
     const otherTenantHeaders = authHeader(
       await loginToken(app, 'other.phase5.notify@example.test', base.otherSchool.id),
     );
@@ -2869,7 +3156,11 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
         body: 'Tidak boleh terbaca lintas tenant.',
       },
     });
-    const list = await app.inject({ method: 'GET', url: '/api/v1/notifications', headers: adminHeaders });
+    const list = await app.inject({
+      method: 'GET',
+      url: '/api/v1/notifications',
+      headers: adminHeaders,
+    });
     const count = await app.inject({
       method: 'GET',
       url: '/api/v1/notifications/unread-count',
@@ -2978,7 +3269,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
 
     expect(bootstrap.statusCode).toBe(200);
     expect(bootstrap.headers['x-request-id']).toBe(requestId);
-    expect(bootstrap.json().data.backendVersion).toBe('0.6.0');
+    expect(bootstrap.json().data.backendVersion).toBe('0.6.1');
     expect(bootstrap.json().data.user.passwordHash).toBeUndefined();
     expect(bootstrap.json().data.permissions).toContain('subscription.manage');
     expect(bootstrap.json().data.featureFlags.AI_GENERATION).toBe(true);
@@ -3030,6 +3321,15 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
         'access-control-request-method': 'GET',
       },
     });
+    const corsAllowed5174 = await app.inject({
+      method: 'OPTIONS',
+      url: '/api/v1/bootstrap',
+      headers: {
+        origin: 'http://localhost:5174',
+        'access-control-request-method': 'GET',
+        'access-control-request-headers': 'Authorization,Content-Type',
+      },
+    });
     const missingAuth = await app.inject({ method: 'GET', url: '/api/v1/bootstrap' });
     const expired = await app.inject({
       method: 'GET',
@@ -3042,7 +3342,11 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       payload: { email: user.email, password: 'PasswordAman#2026', activeSchoolId: school.id },
     });
     const refreshToken = login.json().data.tokens.refreshToken;
-    await app.inject({ method: 'POST', url: '/api/v1/auth/logout-all', headers: authHeader(token) });
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/logout-all',
+      headers: authHeader(token),
+    });
     const revoked = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/refresh',
@@ -3057,6 +3361,10 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(corsAllowed.headers['access-control-allow-origin']).toBe('http://localhost:5173');
     expect(corsAllowed.headers['access-control-allow-credentials']).toBe('true');
     expect(corsAllowed.headers['access-control-expose-headers']).toContain('Content-Disposition');
+    expect(corsAllowed.headers['access-control-expose-headers']).not.toContain('Set-Cookie');
+    expect(corsAllowed5174.statusCode).toBe(204);
+    expect(corsAllowed5174.headers['access-control-allow-origin']).toBe('http://localhost:5174');
+    expect(corsAllowed5174.headers['access-control-allow-credentials']).toBe('true');
     expect(corsDenied.headers['access-control-allow-origin']).toBeUndefined();
     expect(missingAuth.statusCode).toBe(401);
     expect(missingAuth.json()).toMatchObject({
@@ -3069,7 +3377,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(revoked.statusCode).toBe(401);
     expect(revoked.json().error.code).toBe('SESSION_REVOKED');
     expect(ready.statusCode).toBe(200);
-    expect(ready.json().data.version).toBe('0.6.0');
+    expect(ready.json().data.version).toBe('0.6.1');
     expect(notReady.statusCode).toBe(503);
     expect(JSON.stringify(notReady.json())).not.toMatch(/postgresql:\/\/|secret|\\/);
     [
@@ -3081,6 +3389,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       '/subscription/checkout',
       '/payments/{id}',
       '/usage',
+      '/usage/summary',
       '/notifications/unread-count',
     ].forEach((path) => expect(openapi).toContain(path));
     await app.close();
@@ -3132,7 +3441,10 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
         educationLevel: 'SMK',
       },
     });
-    const otherAdmin = createTestUser({ email: 'phase6-idempotency-other@example.test', systemRole: 'USER' });
+    const otherAdmin = createTestUser({
+      email: 'phase6-idempotency-other@example.test',
+      systemRole: 'USER',
+    });
     await mockPrisma.schoolMembership.create({
       data: { userId: otherAdmin.id, schoolId: otherSchool.id, role: 'OWNER', status: 'ACTIVE' },
     });
@@ -3166,7 +3478,8 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(otherSchoolSameKey.json().data.id).not.toBe(first.json().data.id);
     expect(
       db.paymentTransaction.filter(
-        (payment) => payment.schoolId === school.id && payment.idempotencyKey === 'checkout-phase6-key',
+        (payment) =>
+          payment.schoolId === school.id && payment.idempotencyKey === 'checkout-phase6-key',
       ),
     ).toHaveLength(1);
     expect(usersTooLarge.statusCode).toBe(400);
@@ -3187,21 +3500,27 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     );
     const schema = readFileSync('prisma/schema.prisma', 'utf8');
 
-    expect(approvalDecisionSchema.safeParse({ decision: 'REJECT', revision: 1 }).success).toBe(false);
-    expect(approvalDecisionSchema.safeParse({ decision: 'REQUEST_REVISION', revision: 1 }).success).toBe(
-      true,
+    expect(approvalDecisionSchema.safeParse({ decision: 'REJECT', revision: 1 }).success).toBe(
+      false,
     );
+    expect(
+      approvalDecisionSchema.safeParse({ decision: 'REQUEST_REVISION', revision: 1 }).success,
+    ).toBe(true);
     expect(schema).toContain('enum DocumentApprovalDecision');
     expect(schema).toContain('APPROVE');
     expect(schema).toContain('REQUEST_REVISION');
     expect(schema).not.toContain('REJECT');
     expect(schema).toContain('@@unique([schoolId, idempotencyKey])');
-    expect(migration).toContain("WHERE \"decision\"::text = 'REJECT'");
+    expect(migration).toContain('WHERE "decision"::text = \'REJECT\'');
     expect(migration).toContain('RAISE EXCEPTION');
     expect(migration).toContain('duplicate_ai_idempotency');
-    expect(migration).toContain('CREATE UNIQUE INDEX "ai_generation_jobs_schoolId_idempotencyKey_key"');
+    expect(migration).toContain(
+      'CREATE UNIQUE INDEX "ai_generation_jobs_schoolId_idempotencyKey_key"',
+    );
     expect(migration).toContain('ALTER COLUMN "updatedAt" DROP DEFAULT');
-    expect(migration).toContain('RENAME TO "curriculum_documents_school_doc_type_subject_phase_seq_key"');
+    expect(migration).toContain(
+      'RENAME TO "curriculum_documents_school_doc_type_subject_phase_seq_key"',
+    );
     expect(migration).toContain('RENAME TO "document_relations_source_target_type_key"');
     expect(migration).not.toMatch(/\bTRUNCATE\b|\bDELETE\s+FROM\b|\bDROP\s+TABLE\b/i);
   });

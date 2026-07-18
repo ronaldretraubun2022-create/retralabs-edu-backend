@@ -31,10 +31,11 @@ ACCESS_TOKEN_SECRET=change-before-production-access-secret-min-32-chars
 REFRESH_TOKEN_SECRET=change-before-production-refresh-secret-min-32-chars
 ACCESS_TOKEN_TTL_SECONDS=900
 REFRESH_TOKEN_TTL_SECONDS=2592000
-REFRESH_TOKEN_COOKIE_ENABLED=false
+REFRESH_TOKEN_COOKIE_ENABLED=true
 REFRESH_TOKEN_COOKIE_NAME=retralabs_refresh_token
 REFRESH_TOKEN_COOKIE_SECURE=false
-REFRESH_TOKEN_COOKIE_SAME_SITE=Lax
+REFRESH_TOKEN_COOKIE_SAME_SITE=lax
+REFRESH_TOKEN_COOKIE_PATH=/api/v1/auth
 PASSWORD_RESET_TTL_SECONDS=1800
 LOGIN_MAX_ATTEMPTS=5
 LOGIN_LOCKOUT_SECONDS=900
@@ -237,15 +238,24 @@ http://localhost:5173
 http://localhost:5174
 ```
 
-`CORS_CREDENTIALS=true` memakai allowlist `CORS_ORIGINS`; wildcard origin tidak dipakai saat credentials aktif. Header request yang didukung: `Authorization`, `Content-Type`, `Idempotency-Key`, `If-Match`, `X-Request-Id`, dan `X-Payment-Signature`. Header response yang diekspos: `X-Request-Id`, `Content-Disposition`, dan `Content-Length`.
+`CORS_CREDENTIALS=true` memakai allowlist exact `CORS_ORIGINS`; wildcard origin tidak dipakai saat credentials aktif. Header request yang didukung: `Authorization`, `Content-Type`, `Idempotency-Key`, `If-Match`, `X-Request-Id`, dan `X-Payment-Signature`. Header response yang diekspos: `X-Request-Id`, `Content-Disposition`, dan `Content-Length`. `Set-Cookie` tidak perlu diekspos ke JavaScript.
 
 Authentication:
 
-- Login: `POST /auth/login` mengembalikan `accessToken`, `refreshToken`, user aman, active school, dan membership aktif.
+- Login: `POST /auth/login` mengembalikan `accessToken`, user aman, active school, dan membership aktif. Jika `REFRESH_TOKEN_COOKIE_ENABLED=true`, refresh token dikirim sebagai cookie HttpOnly dan tidak muncul di JSON publik.
 - Bearer auth: kirim `Authorization: Bearer <accessToken>` untuk endpoint terautentikasi.
-- Refresh: `POST /auth/refresh` merotasi refresh token. Body `refreshToken` didukung; cookie refresh opsional dapat diaktifkan dengan `REFRESH_TOKEN_COOKIE_ENABLED=true`.
-- Logout: `POST /auth/logout` idempotent dan merevoke satu refresh token bila tersedia. `POST /auth/logout-all` merevoke semua sesi user.
-- Active school: `PATCH /auth/active-school` memilih membership aktif milik user dan mengembalikan access token baru dengan `activeSchoolId` baru.
+- Refresh: `POST /auth/refresh` merotasi refresh token dan mengirim cookie baru. Body `refreshToken` tetap didukung untuk mode cookie nonaktif; pada cookie mode browser cukup mengirim request dengan `credentials: include`.
+- Logout: `POST /auth/logout` idempotent, merevoke satu refresh token bila tersedia, dan menghapus cookie. `POST /auth/logout-all` merevoke semua sesi user dan menghapus cookie.
+- Active school: `PATCH /auth/active-school` memilih membership aktif milik user dan mengembalikan access token baru dengan `activeSchoolId` baru tanpa mengubah refresh session/cookie.
+
+Refresh cookie:
+
+- `REFRESH_TOKEN_COOKIE_ENABLED=true`
+- `REFRESH_TOKEN_COOKIE_NAME=retralabs_refresh_token`
+- `REFRESH_TOKEN_COOKIE_PATH=/api/v1/auth`
+- `REFRESH_TOKEN_COOKIE_SAME_SITE=lax` menghasilkan `SameSite=Lax`.
+- Development HTTP localhost memakai `REFRESH_TOKEN_COOKIE_SECURE=false`.
+- Production memaksa cookie `Secure` saat `NODE_ENV=production`.
 
 Error auth stabil:
 
@@ -465,6 +475,7 @@ Endpoint Phase 5 selalu memakai `activeSchoolId` dari token/session. Field `scho
 - `POST /payments/:id/cancel`
 - `POST /webhooks/payments/:provider`
 - `GET /usage`
+- `GET /usage/summary`
 - `POST /usage/adjustments`
 - `GET /billing/subscription` (alias kompatibilitas)
 - `POST /billing/subscription/checkout` (alias kompatibilitas)

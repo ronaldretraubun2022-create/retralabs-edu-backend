@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
 import { randomUUID } from 'node:crypto';
 import { env } from './config/env.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
@@ -50,6 +51,7 @@ export const buildApp = async () => {
   });
 
   registerErrorHandler(app);
+  await app.register(cookie);
   await registerSecurityPlugins(app);
   app.addHook('onRequest', async (request, reply) => {
     reply.header('x-request-id', request.id);

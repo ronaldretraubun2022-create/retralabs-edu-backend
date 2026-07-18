@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 - 2026-07-18
+
+- Menambahkan approval lanjutan melalui `DocumentApprovalRequest` dengan assigned approver, active request tunggal, approve, revision request, cancel, status history, dan audit atomik.
+- Menambahkan versioning dokumen melalui `DocumentVersion`, snapshot otomatis saat PATCH, compare version, dan restore tanpa menghapus histori.
+- Menambahkan optimistic locking `CurriculumDocument.revision`; PATCH revision lama menghasilkan `DOCUMENT_REVISION_CONFLICT` HTTP 409.
+- Menambahkan review comment melalui `DocumentComment` dengan reply, author edit, resolve/reopen, soft delete, dan tenant isolation.
+- Menambahkan attachment aman melalui `FileAttachment` dan storage abstraction `LOCAL`; validasi MIME/ukuran, checksum SHA-256, nama fisik acak, path traversal ditolak, binary tidak disimpan di PostgreSQL.
+- Menambahkan export job `ExportJob` format `JSON`, `DOCX`, dan `PDF` dengan hasil disimpan sebagai attachment kategori `EXPORT`.
+- Menambahkan audit log append-only dengan `requestId`, IP, user agent, dan metadata yang disaring dari token/password/secret.
+- Memperketat acceptance Phase 4: attachment delete memakai quarantine dan restore memulihkan file download, MIME palsu ditolak via extension/header/signature, approval aktif diproteksi partial unique index, export lifecycle `QUEUED -> PROCESSING -> COMPLETED/FAILED`, dan audit metadata disanitasi recursive.
+- Menjadikan `revision` wajib pada mutasi status dokumen, approval request/decision, restore dokumen, dan restore versi untuk mencegah lost update tanpa audit/history palsu.
+- Menambahkan endpoint Phase 4 final untuk `/approval-requests`, `/comments`, `/attachments`, `/exports/:id/download`, `/audit-logs/:id`, dan `/documents/:id/versions/compare`.
+- Menambahkan seed idempotent Phase 4 untuk version, approval selesai, komentar review, attachment metadata, audit log, dan export JSON.
+- Menambahkan test acceptance Phase 4 untuk locking, approval, comment, attachment, audit, export JSON/DOCX/PDF, download tenant-safe, dan regresi Phase 1-3.
+- Menaikkan versi backend ke `0.4.0`.
+
 ## 0.3.0 - 2026-07-18
 
 - Menambahkan model final `CurriculumDocument`, `DocumentRelation`, dan `DocumentStatusHistory` untuk API kurikulum dan perangkat ajar.

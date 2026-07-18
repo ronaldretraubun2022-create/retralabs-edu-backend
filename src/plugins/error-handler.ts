@@ -28,6 +28,17 @@ export const registerErrorHandler = (app: FastifyInstance) => {
       });
     }
 
+    if ((error as any).code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.status(413).send({
+        success: false,
+        error: {
+          code: 'FILE_TOO_LARGE',
+          message: 'Ukuran request melebihi batas.',
+          details: [],
+        },
+      });
+    }
+
     if (error instanceof Prisma.PrismaClientKnownRequestError) {
       if (error.code === 'P2002') {
         return reply.status(409).send({

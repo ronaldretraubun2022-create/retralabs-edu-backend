@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: RetraLabs Edu Backend API
-  version: 0.3.0
-  description: Backend Phase 3 API untuk authentication, RBAC, tenant sekolah, master data, kurikulum, dan perangkat ajar.
+  version: 0.4.0
+  description: Backend Phase 4 API untuk authentication, RBAC, tenant sekolah, master data, kurikulum, approval lanjutan, versioning, file metadata, audit, dan export.
 servers:
   - url: http://localhost:3000/api/v1
 security:
@@ -15,6 +15,9 @@ tags:
   - name: Memberships
   - name: Tenant
   - name: Documents
+  - name: Attachments
+  - name: Exports
+  - name: Audit
 paths:
   /health:
     get:
@@ -449,15 +452,27 @@ paths:
       tags: [Documents]
       parameters:
         - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
       responses:
         '200':
-          description: Dokumen direstore.
+          description: Dokumen direstore dengan optimistic locking.
   /documents/{id}/submit-review:
     post:
       tags: [Documents]
       summary: Transisi DRAFT/REVISION ke REVIEW.
       parameters:
         - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
       responses:
         '200':
           description: Dokumen masuk review.
@@ -467,6 +482,12 @@ paths:
       summary: Transisi REVIEW ke REVISION.
       parameters:
         - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
       responses:
         '200':
           description: Revisi diminta.
@@ -476,18 +497,417 @@ paths:
       summary: Approve dokumen REVIEW. Perlu permission approve.
       parameters:
         - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
       responses:
         '200':
           description: Dokumen APPROVED.
+  /documents/{id}/approval-requests:
+    post:
+      tags: [Documents]
+      summary: Buat approval request aktif dan kirim dokumen ke REVIEW bila perlu.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assignedToId, revision]
+              properties:
+                assignedToId:
+                  type: string
+                  format: uuid
+                message:
+                  type: string
+                revision:
+                  type: integer
+                  minimum: 1
+      responses:
+        '201':
+          description: Approval request dibuat.
+    get:
+      tags: [Documents]
+      summary: Daftar approval request dokumen tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Daftar approval request.
+  /approval-requests:
+    get:
+      tags: [Documents]
+      summary: Daftar approval request tenant aktif dengan filter status, tipe dokumen, requester, assignee, tahun ajaran, dan semester.
+      responses:
+        '200':
+          description: Daftar approval request.
+  /approval-requests/{id}:
+    get:
+      tags: [Documents]
+      summary: Detail approval request tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail approval request.
+  /approval-requests/{id}/approve:
+    post:
+      tags: [Documents]
+      summary: Approve request dan ubah dokumen ke APPROVED secara atomik.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '201':
+          description: Approval request disetujui.
+  /approval-requests/{id}/request-revision:
+    post:
+      tags: [Documents]
+      summary: Minta revisi dan ubah dokumen ke REVISION secara atomik.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '201':
+          description: Revision requested.
+  /approval-requests/{id}/cancel:
+    post:
+      tags: [Documents]
+      summary: Cancel approval request oleh requester atau role berwenang.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Approval request cancelled.
   /documents/{id}/archive:
     post:
       tags: [Documents]
       summary: Archive dokumen.
       parameters:
         - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
       responses:
         '200':
           description: Dokumen ARCHIVED.
+  /documents/{id}/versions:
+    post:
+      tags: [Documents]
+      summary: Buat snapshot versi dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                changeSummary:
+                  type: string
+      responses:
+        '201':
+          description: Versi dibuat.
+    get:
+      tags: [Documents]
+      summary: Daftar versi dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Daftar versi.
+  /documents/{id}/versions/compare:
+    get:
+      tags: [Documents]
+      summary: Bandingkan dua versi dokumen tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: fromVersionId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: toVersionId
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Diff field versi.
+  /documents/{id}/versions/{versionId}:
+    get:
+      tags: [Documents]
+      summary: Detail versi dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: versionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Detail versi.
+  /documents/{id}/versions/{versionId}/restore:
+    post:
+      tags: [Documents]
+      summary: Restore title dan content dari versi target.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: versionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransitionRequest'
+      responses:
+        '200':
+          description: Dokumen direstore dari versi.
+  /documents/{id}/comments:
+    post:
+      tags: [Documents]
+      summary: Buat komentar review atau balasan.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommentRequest'
+      responses:
+        '201':
+          description: Komentar dibuat.
+    get:
+      tags: [Documents]
+      summary: Daftar komentar dokumen tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Daftar komentar.
+  /documents/{id}/comments/{commentId}:
+    patch:
+      tags: [Documents]
+      summary: Edit komentar sendiri selama belum resolved.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: commentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Komentar diupdate.
+    delete:
+      tags: [Documents]
+      summary: Soft delete komentar.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - name: commentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Komentar soft-deleted.
+  /documents/{id}/comments/{commentId}/resolve:
+    post:
+      tags: [Documents]
+      summary: Resolve komentar oleh reviewer/approver.
+      responses:
+        '200':
+          description: Komentar resolved.
+  /documents/{id}/comments/{commentId}/reopen:
+    post:
+      tags: [Documents]
+      summary: Reopen komentar oleh reviewer/approver.
+      responses:
+        '200':
+          description: Komentar reopened.
+  /documents/{id}/attachments:
+    post:
+      tags: [Attachments]
+      summary: Upload attachment tenant-safe ke storage lokal.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAttachmentRequest'
+      responses:
+        '201':
+          description: Attachment dibuat.
+        '413':
+          description: FILE_TOO_LARGE.
+        '415':
+          description: FILE_TYPE_NOT_ALLOWED.
+    get:
+      tags: [Attachments]
+      summary: Daftar attachment aktif dokumen.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Daftar attachment.
+  /attachments/{id}:
+    get:
+      tags: [Attachments]
+      summary: Detail attachment tenant aktif tanpa absolute path.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail attachment.
+    delete:
+      tags: [Attachments]
+      summary: Soft delete metadata dan pindahkan file ke quarantine.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Attachment deleted.
+  /attachments/{id}/download:
+    get:
+      tags: [Attachments]
+      summary: Download attachment setelah validasi tenant dan permission.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Binary file.
+  /attachments/{id}/restore:
+    patch:
+      tags: [Attachments]
+      summary: Restore metadata attachment dan kembalikan file dari quarantine.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Attachment restored.
+  /documents/{id}/exports:
+    post:
+      tags: [Documents]
+      summary: Export dokumen ke JSON, DOCX, atau PDF.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportDocumentRequest'
+      responses:
+        '201':
+          description: Export dibuat.
+    get:
+      tags: [Documents]
+      summary: Daftar export dokumen tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Daftar export.
+  /exports/{id}:
+    get:
+      tags: [Exports]
+      summary: Detail export tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail export job.
+    delete:
+      tags: [Exports]
+      summary: Expire export job dan pindahkan file hasil export ke quarantine.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Export expired.
+  /exports/{id}/download:
+    get:
+      tags: [Exports]
+      summary: Download file export yang sudah COMPLETED.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Binary export.
+        '409':
+          description: EXPORT_NOT_READY.
+  /audit-logs:
+    get:
+      tags: [Audit]
+      summary: Daftar audit log tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - name: action
+          in: query
+          schema:
+            type: string
+        - name: entityType
+          in: query
+          schema:
+            type: string
+        - name: entityId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: actorId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Audit log tenant aktif.
+  /audit-logs/{id}:
+    get:
+      tags: [Audit]
+      summary: Detail audit log tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail audit log.
   /documents/{id}/sources:
     get:
       tags: [Documents]
@@ -697,6 +1117,15 @@ components:
     DocumentRelationType:
       type: string
       enum: [DERIVED_FROM, REFERENCES, CONTAINS, ASSESSES, SCHEDULES]
+    DocumentApprovalStatus:
+      type: string
+      enum: [PENDING, APPROVED, REVISION_REQUESTED, CANCELLED]
+    DocumentApprovalDecision:
+      type: string
+      enum: [APPROVE, REQUEST_REVISION]
+    DocumentExportFormat:
+      type: string
+      enum: [DOCX, PDF, JSON]
     CreateDocumentRequest:
       type: object
       required: [subjectId, phase, documentType, title]
@@ -740,7 +1169,11 @@ components:
           additionalProperties: true
     UpdateDocumentRequest:
       type: object
+      required: [revision]
       properties:
+        revision:
+          type: integer
+          minimum: 1
         academicYearId:
           type: string
           format: uuid
@@ -783,3 +1216,65 @@ components:
         sequence:
           type: integer
           minimum: 1
+    ApprovalDecisionRequest:
+      type: object
+      required: [revision]
+      properties:
+        decisionNote:
+          type: string
+        revision:
+          type: integer
+          minimum: 1
+    TransitionRequest:
+      type: object
+      required: [revision]
+      properties:
+        reason:
+          type: string
+        revision:
+          type: integer
+          minimum: 1
+    CreateCommentRequest:
+      type: object
+      required: [content]
+      properties:
+        parentId:
+          type: string
+          format: uuid
+        content:
+          type: string
+        sectionKey:
+          type: string
+    CreateAttachmentRequest:
+      type: object
+      required: [originalName, mimeType, contentBase64]
+      properties:
+        originalName:
+          type: string
+        mimeType:
+          type: string
+        category:
+          type: string
+          enum: [SUPPORTING_DOCUMENT, REFERENCE, IMAGE, SIGNATURE, EXPORT, OTHER]
+        contentBase64:
+          type: string
+    FileMetadataRequest:
+      type: object
+      required: [fileName, mimeType, sizeBytes, storageKey]
+      properties:
+        fileName:
+          type: string
+        mimeType:
+          type: string
+        sizeBytes:
+          type: integer
+          minimum: 1
+        storageKey:
+          type: string
+        checksum:
+          type: string
+    ExportDocumentRequest:
+      type: object
+      properties:
+        format:
+          $ref: '#/components/schemas/DocumentExportFormat'

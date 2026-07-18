@@ -21,7 +21,7 @@ export const buildApp = async () => {
       level: env.LOG_LEVEL,
       redact: ['req.headers.authorization', 'req.headers.cookie'],
     },
-    bodyLimit: 1024 * 1024,
+    bodyLimit: Math.ceil(env.FILE_MAX_SIZE_MB * 1024 * 1024 * 1.4),
     genReqId: () => randomUUID(),
   });
 

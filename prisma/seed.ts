@@ -552,6 +552,225 @@ const run = async () => {
           },
         });
       }
+
+      for (const document of Object.values(seededDocuments)) {
+        const existingVersion = await prisma.documentVersion.findFirst({
+          where: { documentId: document.id, versionNumber: 1 },
+        });
+        if (!existingVersion) {
+          const fullDocument = await prisma.curriculumDocument.findUnique({
+            where: { id: document.id },
+          });
+          if (fullDocument) {
+            await prisma.documentVersion.create({
+              data: {
+                schoolId: school.id,
+                documentId: fullDocument.id,
+                versionNumber: 1,
+                title: fullDocument.title,
+                status: fullDocument.status,
+                content: fullDocument.content as any,
+                metadata: {
+                  code: fullDocument.code,
+                  documentType: fullDocument.documentType,
+                  subjectId: fullDocument.subjectId,
+                  classroomId: fullDocument.classroomId,
+                  teacherId: fullDocument.teacherId,
+                  academicYearId: fullDocument.academicYearId,
+                  semesterId: fullDocument.semesterId,
+                  phase: fullDocument.phase,
+                  educationLevel: fullDocument.educationLevel,
+                  completionPercentage: fullDocument.completionPercentage,
+                },
+                changeSummary: 'Seed versi awal dokumen.',
+                createdById: owner.id,
+              },
+            });
+          }
+        }
+      }
+
+      const modul = await prisma.curriculumDocument.findUnique({
+        where: {
+          schoolId_code: {
+            schoolId: school.id,
+            code: `MODUL-${primarySubject.code}-${primaryClassroom.phase}-01`,
+          },
+        },
+      });
+      if (modul) {
+        const storageKey = `seed/${school.code.toLowerCase()}/${modul.code.toLowerCase()}.json`;
+        await prisma.documentFile.upsert({
+          where: { schoolId_storageKey: { schoolId: school.id, storageKey } },
+          update: {
+            documentId: modul.id,
+            fileName: `${modul.code}.json`,
+            mimeType: 'application/json',
+            sizeBytes: 2048,
+            checksum: 'seed-modul-json-checksum',
+            uploadedById: owner.id,
+            deletedAt: null,
+          },
+          create: {
+            schoolId: school.id,
+            documentId: modul.id,
+            fileName: `${modul.code}.json`,
+            mimeType: 'application/json',
+            sizeBytes: 2048,
+            storageKey,
+            checksum: 'seed-modul-json-checksum',
+            uploadedById: owner.id,
+          },
+        });
+
+        const exportContent = JSON.stringify(
+          {
+            id: modul.id,
+            code: modul.code,
+            title: modul.title,
+            documentType: modul.documentType,
+            status: modul.status,
+            content: modul.content,
+          },
+          null,
+          2,
+        );
+        const existingExport = await prisma.documentExport.findFirst({
+          where: { schoolId: school.id, documentId: modul.id, format: 'JSON' },
+        });
+        if (!existingExport) {
+          await prisma.documentExport.create({
+            data: {
+              schoolId: school.id,
+              documentId: modul.id,
+              format: 'JSON',
+              fileName: `${modul.code}.json`.toLowerCase(),
+              mimeType: 'application/json',
+              content: exportContent,
+              generatedById: owner.id,
+            },
+          });
+        }
+
+        const attachmentStorageKey = `seed/${school.code.toLowerCase()}/attachments/${modul.code.toLowerCase()}.json`;
+        const fileAttachment = await prisma.fileAttachment.upsert({
+          where: { schoolId_storageKey: { schoolId: school.id, storageKey: attachmentStorageKey } },
+          update: {
+            documentId: modul.id,
+            uploadedById: owner.id,
+            originalName: `${modul.code}.json`,
+            storedName: `${modul.code.toLowerCase()}.json`,
+            storageProvider: 'LOCAL',
+            mimeType: 'application/json',
+            sizeBytes: 2048,
+            checksum: 'seed-modul-json-checksum',
+            category: 'EXPORT',
+            deletedAt: null,
+          },
+          create: {
+            schoolId: school.id,
+            documentId: modul.id,
+            uploadedById: owner.id,
+            originalName: `${modul.code}.json`,
+            storedName: `${modul.code.toLowerCase()}.json`,
+            storageProvider: 'LOCAL',
+            storageKey: attachmentStorageKey,
+            mimeType: 'application/json',
+            sizeBytes: 2048,
+            checksum: 'seed-modul-json-checksum',
+            category: 'EXPORT',
+          },
+        });
+
+        const existingExportJob = await prisma.exportJob.findFirst({
+          where: { schoolId: school.id, documentId: modul.id, format: 'JSON' },
+        });
+        if (!existingExportJob) {
+          await prisma.exportJob.create({
+            data: {
+              schoolId: school.id,
+              documentId: modul.id,
+              requestedById: owner.id,
+              format: 'JSON',
+              status: 'COMPLETED',
+              fileAttachmentId: fileAttachment.id,
+              startedAt: new Date('2026-07-18'),
+              completedAt: new Date('2026-07-18'),
+              expiresAt: new Date('2026-08-18'),
+            },
+          });
+        }
+
+        const existingApproval = await prisma.documentApprovalRequest.findFirst({
+          where: { schoolId: school.id, documentId: modul.id, status: 'APPROVED' },
+        });
+        if (!existingApproval) {
+          const approvalRequest = await prisma.documentApprovalRequest.create({
+            data: {
+              schoolId: school.id,
+              documentId: modul.id,
+              requestedById: owner.id,
+              assignedToId: owner.id,
+              status: 'APPROVED',
+              note: 'Seed approval dokumen.',
+              message: 'Seed approval dokumen.',
+              decisionNote: 'Seed approved.',
+              decidedById: owner.id,
+              resolvedAt: new Date('2026-07-18'),
+              decidedAt: new Date('2026-07-18'),
+            },
+          });
+          await prisma.documentApprovalDecisionRecord.create({
+            data: {
+              schoolId: school.id,
+              documentId: modul.id,
+              approvalRequestId: approvalRequest.id,
+              decidedById: owner.id,
+              decision: 'APPROVE',
+              comment: 'Seed approved.',
+            },
+          });
+        }
+
+        const existingComment = await prisma.documentComment.findFirst({
+          where: { documentId: modul.id, content: 'Seed komentar review Phase 4.' },
+        });
+        if (!existingComment) {
+          await prisma.documentComment.create({
+            data: {
+              documentId: modul.id,
+              authorId: owner.id,
+              content: 'Seed komentar review Phase 4.',
+              sectionKey: 'content',
+              isResolved: true,
+              resolvedById: owner.id,
+              resolvedAt: new Date('2026-07-18'),
+            },
+          });
+        }
+
+        const existingAudit = await prisma.auditLog.findFirst({
+          where: {
+            schoolId: school.id,
+            action: 'EXPORT_CREATE',
+            entityType: 'CurriculumDocument',
+            entityId: modul.id,
+          },
+        });
+        if (!existingAudit) {
+          await prisma.auditLog.create({
+            data: {
+              schoolId: school.id,
+              actorId: owner.id,
+              action: 'EXPORT_CREATE',
+              entityType: 'CurriculumDocument',
+              entityId: modul.id,
+              metadata: { documentCode: modul.code, phase: 'v0.4.0' },
+              requestId: 'seed-phase4',
+            },
+          });
+        }
+      }
     }
   }
 };

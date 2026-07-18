@@ -118,6 +118,45 @@ enum DocumentRelationType {
   SCHEDULES
 }
 
+enum DocumentApprovalStatus {
+  PENDING
+  APPROVED
+  REVISION_REQUESTED
+  CANCELLED
+}
+
+enum DocumentApprovalDecision {
+  APPROVE
+  REQUEST_REVISION
+}
+
+enum DocumentExportFormat {
+  DOCX
+  PDF
+  JSON
+}
+
+enum DocumentExportStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  EXPIRED
+}
+
+enum FileAttachmentCategory {
+  SUPPORTING_DOCUMENT
+  REFERENCE
+  IMAGE
+  SIGNATURE
+  EXPORT
+  OTHER
+}
+
+enum FileStorageProvider {
+  LOCAL
+}
+
 model School {
   id                      String         @id @default(uuid()) @db.Uuid
   code                    String         @unique
@@ -148,6 +187,14 @@ model School {
   memberships         SchoolMembership[]
   refreshSessions     RefreshSession[]
   curriculumDocuments CurriculumDocument[]
+  documentVersions    DocumentVersion[]
+  documentFiles       DocumentFile[]
+  documentExports     DocumentExport[]
+  fileAttachments     FileAttachment[]
+  exportJobs          ExportJob[]
+  approvalRequests    DocumentApprovalRequest[]
+  approvalDecisions   DocumentApprovalDecisionRecord[]
+  auditLogs           AuditLog[]
 
   @@index([educationLevel])
   @@index([deletedAt])
@@ -172,10 +219,22 @@ model User {
   memberships                 SchoolMembership[]
   refreshSessions             RefreshSession[]
   passwordResets              PasswordResetToken[]
-  curriculumDocumentsCreated  CurriculumDocument[]    @relation("CurriculumDocumentCreatedBy")
-  curriculumDocumentsUpdated  CurriculumDocument[]    @relation("CurriculumDocumentUpdatedBy")
-  curriculumDocumentsApproved CurriculumDocument[]    @relation("CurriculumDocumentApprovedBy")
+  curriculumDocumentsCreated  CurriculumDocument[]             @relation("CurriculumDocumentCreatedBy")
+  curriculumDocumentsUpdated  CurriculumDocument[]             @relation("CurriculumDocumentUpdatedBy")
+  curriculumDocumentsApproved CurriculumDocument[]             @relation("CurriculumDocumentApprovedBy")
   documentStatusHistories     DocumentStatusHistory[]
+  documentVersionsCreated     DocumentVersion[]                @relation("DocumentVersionCreatedBy")
+  documentFilesUploaded       DocumentFile[]                   @relation("DocumentFileUploadedBy")
+  documentExportsGenerated    DocumentExport[]                 @relation("DocumentExportGeneratedBy")
+  fileAttachmentsUploaded     FileAttachment[]                 @relation("FileAttachmentUploadedBy")
+  exportJobsRequested         ExportJob[]                      @relation("ExportJobRequestedBy")
+  approvalRequestsCreated     DocumentApprovalRequest[]        @relation("DocumentApprovalRequestedBy")
+  approvalRequestsAssigned    DocumentApprovalRequest[]        @relation("DocumentApprovalAssignedTo")
+  approvalRequestsDecided     DocumentApprovalRequest[]        @relation("DocumentApprovalDecidedBy")
+  approvalDecisionsMade       DocumentApprovalDecisionRecord[] @relation("DocumentApprovalDecidedBy")
+  documentCommentsAuthored    DocumentComment[]                @relation("DocumentCommentAuthor")
+  documentCommentsResolved    DocumentComment[]                @relation("DocumentCommentResolvedBy")
+  auditLogs                   AuditLog[]                       @relation("AuditActor")
 
   @@index([status, deletedAt])
   @@map("users")
@@ -374,6 +433,7 @@ model CurriculumDocument {
   status               DocumentWorkflowStatus @default(DRAFT)
   content              Json                   @default("{}")
   completionPercentage Int                    @default(0)
+  revision             Int                    @default(1)
   createdById          String?                @db.Uuid
   updatedById          String?                @db.Uuid
   approvedById         String?                @db.Uuid
@@ -382,18 +442,26 @@ model CurriculumDocument {
   updatedAt            DateTime               @updatedAt
   deletedAt            DateTime?
 
-  school          School                  @relation(fields: [schoolId], references: [id], onDelete: Restrict)
-  teacher         Teacher?                @relation(fields: [teacherId], references: [id], onDelete: SetNull)
-  subject         Subject                 @relation(fields: [subjectId], references: [id], onDelete: Restrict)
-  classroom       Classroom?              @relation(fields: [classroomId], references: [id], onDelete: SetNull)
-  academicYear    AcademicYear?           @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
-  semester        Semester?               @relation(fields: [semesterId], references: [id], onDelete: SetNull)
-  createdBy       User?                   @relation("CurriculumDocumentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  updatedBy       User?                   @relation("CurriculumDocumentUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
-  approvedBy      User?                   @relation("CurriculumDocumentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
-  sourceRelations DocumentRelation[]      @relation("DocumentRelationSource")
-  targetRelations DocumentRelation[]      @relation("DocumentRelationTarget")
-  statusHistories DocumentStatusHistory[]
+  school            School                           @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  teacher           Teacher?                         @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+  subject           Subject                          @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  classroom         Classroom?                       @relation(fields: [classroomId], references: [id], onDelete: SetNull)
+  academicYear      AcademicYear?                    @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
+  semester          Semester?                        @relation(fields: [semesterId], references: [id], onDelete: SetNull)
+  createdBy         User?                            @relation("CurriculumDocumentCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedBy         User?                            @relation("CurriculumDocumentUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  approvedBy        User?                            @relation("CurriculumDocumentApprovedBy", fields: [approvedById], references: [id], onDelete: SetNull)
+  sourceRelations   DocumentRelation[]               @relation("DocumentRelationSource")
+  targetRelations   DocumentRelation[]               @relation("DocumentRelationTarget")
+  statusHistories   DocumentStatusHistory[]
+  versions          DocumentVersion[]
+  files             DocumentFile[]
+  exports           DocumentExport[]
+  fileAttachments   FileAttachment[]
+  exportJobs        ExportJob[]
+  approvalRequests  DocumentApprovalRequest[]
+  approvalDecisions DocumentApprovalDecisionRecord[]
+  comments          DocumentComment[]
 
   @@unique([schoolId, code])
   @@unique([schoolId, documentType, subjectId, phase, sequenceNumber])
@@ -404,6 +472,228 @@ model CurriculumDocument {
   @@index([schoolId, academicYearId, semesterId])
   @@index([schoolId, educationLevel])
   @@map("curriculum_documents")
+}
+
+model DocumentVersion {
+  id            String                 @id @default(uuid()) @db.Uuid
+  schoolId      String                 @db.Uuid
+  documentId    String                 @db.Uuid
+  versionNumber Int
+  title         String
+  status        DocumentWorkflowStatus
+  content       Json                   @default("{}")
+  metadata      Json                   @default("{}")
+  changeSummary String?
+  createdById   String?                @db.Uuid
+  createdAt     DateTime               @default(now())
+
+  school    School             @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document  CurriculumDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  createdBy User?              @relation("DocumentVersionCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([documentId, versionNumber])
+  @@index([schoolId, documentId, createdAt])
+  @@index([createdById])
+  @@map("document_versions")
+}
+
+model DocumentFile {
+  id           String    @id @default(uuid()) @db.Uuid
+  schoolId     String    @db.Uuid
+  documentId   String    @db.Uuid
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  storageKey   String
+  checksum     String?
+  uploadedById String?   @db.Uuid
+  createdAt    DateTime  @default(now())
+  deletedAt    DateTime?
+
+  school     School             @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document   CurriculumDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  uploadedBy User?              @relation("DocumentFileUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@unique([schoolId, storageKey])
+  @@index([schoolId, documentId, deletedAt])
+  @@index([uploadedById])
+  @@map("document_files")
+}
+
+model DocumentExport {
+  id            String               @id @default(uuid()) @db.Uuid
+  schoolId      String               @db.Uuid
+  documentId    String               @db.Uuid
+  format        DocumentExportFormat
+  status        DocumentExportStatus @default(COMPLETED)
+  fileName      String
+  mimeType      String
+  content       String
+  generatedById String?              @db.Uuid
+  createdAt     DateTime             @default(now())
+
+  school      School             @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document    CurriculumDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  generatedBy User?              @relation("DocumentExportGeneratedBy", fields: [generatedById], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, documentId, createdAt])
+  @@index([generatedById])
+  @@map("document_exports")
+}
+
+model FileAttachment {
+  id              String                 @id @default(uuid()) @db.Uuid
+  schoolId        String                 @db.Uuid
+  documentId      String                 @db.Uuid
+  uploadedById    String?                @db.Uuid
+  originalName    String
+  storedName      String
+  storageProvider FileStorageProvider    @default(LOCAL)
+  storageKey      String
+  mimeType        String
+  sizeBytes       Int
+  checksum        String
+  category        FileAttachmentCategory @default(OTHER)
+  createdAt       DateTime               @default(now())
+  deletedAt       DateTime?
+
+  school     School             @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document   CurriculumDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  uploadedBy User?              @relation("FileAttachmentUploadedBy", fields: [uploadedById], references: [id], onDelete: SetNull)
+  exportJobs ExportJob[]
+
+  @@unique([schoolId, storageKey])
+  @@index([schoolId, documentId, deletedAt])
+  @@index([uploadedById])
+  @@map("file_attachments")
+}
+
+model ExportJob {
+  id               String               @id @default(uuid()) @db.Uuid
+  schoolId         String               @db.Uuid
+  documentId       String               @db.Uuid
+  requestedById    String?              @db.Uuid
+  format           DocumentExportFormat
+  status           DocumentExportStatus @default(QUEUED)
+  fileAttachmentId String?              @db.Uuid
+  errorMessage     String?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  expiresAt        DateTime?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  school         School              @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document       CurriculumDocument  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  requestedBy    User?               @relation("ExportJobRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  fileAttachment FileAttachment?     @relation(fields: [fileAttachmentId], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, documentId, createdAt])
+  @@index([requestedById])
+  @@index([fileAttachmentId])
+  @@map("export_jobs")
+}
+
+model DocumentApprovalRequest {
+  id            String                 @id @default(uuid()) @db.Uuid
+  schoolId      String                 @db.Uuid
+  documentId    String                 @db.Uuid
+  requestedById String?                @db.Uuid
+  assignedToId  String                 @db.Uuid
+  status        DocumentApprovalStatus @default(PENDING)
+  note          String?
+  message       String?
+  decisionNote  String?
+  decidedById   String?                @db.Uuid
+  requestedAt   DateTime               @default(now())
+  resolvedAt    DateTime?
+  decidedAt     DateTime?
+  createdAt     DateTime               @default(now())
+  updatedAt     DateTime               @updatedAt
+
+  school      School                           @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document    CurriculumDocument               @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  requestedBy User?                            @relation("DocumentApprovalRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  assignedTo  User                             @relation("DocumentApprovalAssignedTo", fields: [assignedToId], references: [id], onDelete: Restrict)
+  decidedBy   User?                            @relation("DocumentApprovalDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+  decisions   DocumentApprovalDecisionRecord[]
+
+  @@index([schoolId, status, requestedAt])
+  @@index([documentId, status])
+  @@index([requestedById])
+  @@index([assignedToId])
+  @@index([decidedById])
+  @@map("document_approval_requests")
+}
+
+model DocumentComment {
+  id           String    @id @default(uuid()) @db.Uuid
+  documentId   String    @db.Uuid
+  parentId     String?   @db.Uuid
+  authorId     String?   @db.Uuid
+  content      String
+  sectionKey   String?
+  isResolved   Boolean   @default(false)
+  resolvedById String?   @db.Uuid
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  deletedAt    DateTime?
+
+  document   CurriculumDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  parent     DocumentComment?   @relation("DocumentCommentReplies", fields: [parentId], references: [id], onDelete: SetNull)
+  replies    DocumentComment[]  @relation("DocumentCommentReplies")
+  author     User?              @relation("DocumentCommentAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+  resolvedBy User?              @relation("DocumentCommentResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([documentId, parentId, deletedAt])
+  @@index([authorId])
+  @@index([resolvedById])
+  @@map("document_comments")
+}
+
+model DocumentApprovalDecisionRecord {
+  id                String                   @id @default(uuid()) @db.Uuid
+  schoolId          String                   @db.Uuid
+  documentId        String                   @db.Uuid
+  approvalRequestId String                   @db.Uuid
+  decidedById       String?                  @db.Uuid
+  decision          DocumentApprovalDecision
+  comment           String?
+  createdAt         DateTime                 @default(now())
+
+  school          School                  @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  document        CurriculumDocument      @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  approvalRequest DocumentApprovalRequest @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+  decidedBy       User?                   @relation("DocumentApprovalDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, documentId, createdAt])
+  @@index([approvalRequestId, createdAt])
+  @@index([decidedById])
+  @@map("document_approval_decisions")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  schoolId   String?  @db.Uuid
+  actorId    String?  @db.Uuid
+  action     String
+  entityType String
+  entityId   String?  @db.Uuid
+  metadata   Json     @default("{}")
+  ipAddress  String?
+  userAgent  String?
+  requestId  String?
+  createdAt  DateTime @default(now())
+
+  school School? @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  actor  User?   @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, createdAt])
+  @@index([actorId, createdAt])
+  @@index([action, entityType])
+  @@index([requestId])
+  @@map("audit_logs")
 }
 
 model DocumentRelation {

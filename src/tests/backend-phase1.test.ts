@@ -1,8 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertValidGradePhase, getPhaseForGrade } from '../common/constants/education.js';
+import { approvalDecisionSchema } from '../common/schemas/document.schemas.js';
 import { hashPassword } from '../modules/auth/password.js';
 import { createAccessToken } from '../modules/auth/tokens.js';
 
@@ -312,6 +314,28 @@ const accessTokenFor = (user: Row, schoolId: string, role: string) =>
     schoolRole: role as any,
     passwordVersion: user.passwordChangedAt?.getTime() ?? null,
   });
+
+const expiredAccessTokenFor = (user: Row, schoolId: string, role: string) => {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: user.id,
+      email: user.email,
+      systemRole: user.systemRole,
+      activeSchoolId: schoolId,
+      schoolRole: role,
+      passwordVersion: user.passwordChangedAt?.getTime() ?? null,
+      typ: 'access',
+      iat: 1,
+      exp: 2,
+    }),
+  ).toString('base64url');
+  const signed = `${header}.${payload}`;
+  const signature = createHmac('sha256', 'dev-access-token-secret-change-before-production')
+    .update(signed)
+    .digest('base64url');
+  return `${signed}.${signature}`;
+};
 
 describe('Backend Phase 1', () => {
   beforeEach(() => {
@@ -2308,6 +2332,8 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(attachment.json().data.storageKey).not.toContain('support.pdf');
     expect(attachment.json().data.checksum).toMatch(/^[a-f0-9]{64}$/);
     expect(download.statusCode).toBe(200);
+    expect(download.headers['content-disposition']).toContain('support.pdf');
+    expect(download.headers['content-length']).toBe(String(download.rawPayload.length));
     expect(deletedAttachment.json().data.deletedAt).toBeTruthy();
     expect(downloadDeleted.statusCode).toBe(404);
     expect(restoredAttachment.json().data.deletedAt).toBeNull();
@@ -2327,6 +2353,8 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(docxExport.statusCode).toBe(201);
     expect(pdfExport.statusCode).toBe(201);
     expect(exportDownload.statusCode).toBe(200);
+    expect(exportDownload.headers['content-disposition']).toContain('.json');
+    expect(exportDownload.headers['content-length']).toBe(String(exportDownload.rawPayload.length));
     expect(JSON.parse(exportDownload.body).document.id).toBe(document.id);
     expect(docxDownload.rawPayload.subarray(0, 4).toString('binary')).toBe('PK\u0003\u0004');
     expect(docxDownload.rawPayload.includes(Buffer.from('[Content_Types].xml'))).toBe(true);
@@ -2609,7 +2637,8 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(invalid.statusCode).toBe(502);
     expect(tooLarge.statusCode).toBe(400);
     expect(successAi.statusCode).toBe(201);
-    expect(exhausted.statusCode).toBe(402);
+    expect(exhausted.statusCode).toBe(429);
+    expect(exhausted.json().error.code).toBe('AI_QUOTA_EXCEEDED');
     expect(db.usageLedger.filter((item) => item.category === 'AI')).toHaveLength(1);
     expect(storedAiText).not.toMatch(/contentBase64/);
     await app.close();
@@ -2790,8 +2819,10 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(credit.statusCode).toBe(201);
     expect(duplicateCredit.json().data.id).toBe(credit.json().data.id);
     expect(adjustment.statusCode).toBe(201);
-    expect(maxUser.statusCode).toBe(402);
-    expect(storageBlocked.statusCode).toBe(402);
+    expect(maxUser.statusCode).toBe(409);
+    expect(maxUser.json().error.code).toBe('PLAN_LIMIT_EXCEEDED');
+    expect(storageBlocked.statusCode).toBe(409);
+    expect(storageBlocked.json().error.code).toBe('PLAN_LIMIT_EXCEEDED');
     expect(db.usageLedger.some((item) => item.direction === 'CREDIT')).toBe(true);
     expect(db.usageLedger.some((item) => item.direction === 'ADJUSTMENT')).toBe(true);
     await app.close();
@@ -2888,4 +2919,290 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(deleted.json().data.deletedAt).toBeTruthy();
     await app.close();
   }, 15000);
+
+  it('Phase 6A bootstrap, permissions, feature flags, FREE fallback, serialization, dan request id', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    const admin = createTestUser({ email: 'phase6-admin@example.test', systemRole: 'USER' });
+    const school = await mockPrisma.school.create({
+      data: {
+        code: 'P6-SCH',
+        name: 'Phase 6 School',
+        npsn: '60000001',
+        educationLevel: 'SMK',
+      },
+    });
+    await mockPrisma.schoolMembership.create({
+      data: { userId: admin.id, schoolId: school.id, role: 'OWNER', status: 'ACTIVE' },
+    });
+    await mockPrisma.internalNotification.create({
+      data: {
+        schoolId: school.id,
+        recipientUserId: admin.id,
+        type: 'SYSTEM',
+        title: 'Unread',
+        body: 'Unread',
+        status: 'UNREAD',
+      },
+    });
+
+    const activeToken = accessTokenFor(admin, school.id, 'OWNER');
+    const requestId = 'frontend-request-123';
+    const bootstrap = await app.inject({
+      method: 'GET',
+      url: '/api/v1/bootstrap',
+      headers: { ...authHeader(activeToken), 'x-request-id': requestId },
+    });
+    const noActiveToken = createAccessToken({
+      sub: admin.id,
+      email: admin.email,
+      systemRole: admin.systemRole as any,
+      activeSchoolId: null,
+      schoolRole: null,
+      passwordVersion: null,
+    });
+    const bootstrapNoActive = await app.inject({
+      method: 'GET',
+      url: '/api/v1/bootstrap',
+      headers: authHeader(noActiveToken),
+    });
+    await mockPrisma.schoolMembership.updateMany({
+      where: { userId: admin.id, schoolId: school.id },
+      data: { status: 'INACTIVE' },
+    });
+    const bootstrapInactive = await app.inject({
+      method: 'GET',
+      url: '/api/v1/bootstrap',
+      headers: authHeader(activeToken),
+    });
+
+    expect(bootstrap.statusCode).toBe(200);
+    expect(bootstrap.headers['x-request-id']).toBe(requestId);
+    expect(bootstrap.json().data.backendVersion).toBe('0.6.0');
+    expect(bootstrap.json().data.user.passwordHash).toBeUndefined();
+    expect(bootstrap.json().data.permissions).toContain('subscription.manage');
+    expect(bootstrap.json().data.featureFlags.AI_GENERATION).toBe(true);
+    expect(bootstrap.json().data.subscription.source).toBe('FREE');
+    expect(bootstrap.json().data.quota.AI.limit).toBeGreaterThan(0);
+    expect(bootstrap.json().data.unreadNotificationCount).toBe(1);
+    expect(bootstrap.json().data.user.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(typeof bootstrap.json().data.subscription.plan.price).toBe('number');
+    expect(bootstrapNoActive.statusCode).toBe(200);
+    expect(bootstrapNoActive.json().data.activeSchoolRequired).toBe(true);
+    expect(bootstrapNoActive.json().data.schools).toHaveLength(1);
+    expect(bootstrapInactive.statusCode).toBe(403);
+    expect(bootstrapInactive.json().error.code).toBe('MEMBERSHIP_INACTIVE');
+    await app.close();
+  }, 15000);
+
+  it('Phase 6A CORS, error envelope, expired token, revoked session, readiness, dan OpenAPI coverage', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    const user = createTestUser({ email: 'phase6-auth@example.test', systemRole: 'USER' });
+    const school = await mockPrisma.school.create({
+      data: {
+        code: 'P6-AUTH',
+        name: 'Phase 6 Auth School',
+        npsn: '60000002',
+        educationLevel: 'SMA',
+      },
+    });
+    await mockPrisma.schoolMembership.create({
+      data: { userId: user.id, schoolId: school.id, role: 'OWNER', status: 'ACTIVE' },
+    });
+    const token = accessTokenFor(user, school.id, 'OWNER');
+    const expiredToken = expiredAccessTokenFor(user, school.id, 'OWNER');
+
+    const corsAllowed = await app.inject({
+      method: 'OPTIONS',
+      url: '/api/v1/bootstrap',
+      headers: {
+        origin: 'http://localhost:5173',
+        'access-control-request-method': 'GET',
+        'access-control-request-headers': 'Authorization,Content-Type,Idempotency-Key',
+      },
+    });
+    const corsDenied = await app.inject({
+      method: 'OPTIONS',
+      url: '/api/v1/bootstrap',
+      headers: {
+        origin: 'http://evil.localhost',
+        'access-control-request-method': 'GET',
+      },
+    });
+    const missingAuth = await app.inject({ method: 'GET', url: '/api/v1/bootstrap' });
+    const expired = await app.inject({
+      method: 'GET',
+      url: '/api/v1/bootstrap',
+      headers: authHeader(expiredToken),
+    });
+    const login = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      payload: { email: user.email, password: 'PasswordAman#2026', activeSchoolId: school.id },
+    });
+    const refreshToken = login.json().data.tokens.refreshToken;
+    await app.inject({ method: 'POST', url: '/api/v1/auth/logout-all', headers: authHeader(token) });
+    const revoked = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/refresh',
+      payload: { refreshToken },
+    });
+    const ready = await app.inject({ method: 'GET', url: '/api/v1/ready' });
+    mockPrisma.$queryRaw.mockRejectedValueOnce(new Error('database down with postgresql://secret'));
+    const notReady = await app.inject({ method: 'GET', url: '/api/v1/ready' });
+    const openapi = readFileSync('openapi.yaml', 'utf8');
+
+    expect(corsAllowed.statusCode).toBe(204);
+    expect(corsAllowed.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(corsAllowed.headers['access-control-allow-credentials']).toBe('true');
+    expect(corsAllowed.headers['access-control-expose-headers']).toContain('Content-Disposition');
+    expect(corsDenied.headers['access-control-allow-origin']).toBeUndefined();
+    expect(missingAuth.statusCode).toBe(401);
+    expect(missingAuth.json()).toMatchObject({
+      success: false,
+      error: { code: 'AUTHENTICATION_REQUIRED' },
+    });
+    expect(missingAuth.json().requestId).toBeTruthy();
+    expect(expired.statusCode).toBe(401);
+    expect(expired.json().error.code).toBe('ACCESS_TOKEN_EXPIRED');
+    expect(revoked.statusCode).toBe(401);
+    expect(revoked.json().error.code).toBe('SESSION_REVOKED');
+    expect(ready.statusCode).toBe(200);
+    expect(ready.json().data.version).toBe('0.6.0');
+    expect(notReady.statusCode).toBe(503);
+    expect(JSON.stringify(notReady.json())).not.toMatch(/postgresql:\/\/|secret|\\/);
+    [
+      '/bootstrap',
+      '/ready',
+      '/auth/login',
+      '/documents/{id}/ai/improve',
+      '/ai/prompt-templates',
+      '/subscription/checkout',
+      '/payments/{id}',
+      '/usage',
+      '/notifications/unread-count',
+    ].forEach((path) => expect(openapi).toContain(path));
+    await app.close();
+  }, 15000);
+
+  it('Phase 6A pagination max limit dan idempotency retry checkout konsisten', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const school = await mockPrisma.school.create({
+      data: {
+        code: 'P6-IDEMP',
+        name: 'Phase 6 Idempotency School',
+        npsn: '60000003',
+        educationLevel: 'SMK',
+      },
+    });
+    const admin = createTestUser({ email: 'phase6-idempotency@example.test', systemRole: 'USER' });
+    await mockPrisma.schoolMembership.create({
+      data: { userId: admin.id, schoolId: school.id, role: 'OWNER', status: 'ACTIVE' },
+    });
+    const adminHeaders = authHeader(accessTokenFor(admin, school.id, 'OWNER'));
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const plan = await createPhase5Plan(app, superHeaders, { price: 12345.67, aiUnits: 50 });
+    const idempotencyHeaders = { ...adminHeaders, 'idempotency-key': 'checkout-phase6-key' };
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/checkout',
+      headers: idempotencyHeaders,
+      payload: { planId: plan.id, provider: 'MOCK' },
+    });
+    const retry = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/checkout',
+      headers: idempotencyHeaders,
+      payload: { planId: plan.id, provider: 'MOCK' },
+    });
+    const conflictingRetry = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/checkout',
+      headers: idempotencyHeaders,
+      payload: { planId: randomUUID(), provider: 'MOCK' },
+    });
+    const otherSchool = await mockPrisma.school.create({
+      data: {
+        code: 'P6-IDEMP-2',
+        name: 'Phase 6 Other Idempotency School',
+        npsn: '60000004',
+        educationLevel: 'SMK',
+      },
+    });
+    const otherAdmin = createTestUser({ email: 'phase6-idempotency-other@example.test', systemRole: 'USER' });
+    await mockPrisma.schoolMembership.create({
+      data: { userId: otherAdmin.id, schoolId: otherSchool.id, role: 'OWNER', status: 'ACTIVE' },
+    });
+    const otherSchoolSameKey = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/checkout',
+      headers: {
+        ...authHeader(accessTokenFor(otherAdmin, otherSchool.id, 'OWNER')),
+        'idempotency-key': 'checkout-phase6-key',
+      },
+      payload: { planId: plan.id, provider: 'MOCK' },
+    });
+    const usersTooLarge = await app.inject({
+      method: 'GET',
+      url: '/api/v1/users?limit=101',
+      headers: adminHeaders,
+    });
+    const usersPage = await app.inject({
+      method: 'GET',
+      url: '/api/v1/users?page=1&limit=20&sortBy=createdAt&sortOrder=desc',
+      headers: adminHeaders,
+    });
+
+    expect(first.statusCode).toBe(201);
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().data.id).toBe(first.json().data.id);
+    expect(retry.json().data.amount).toBe(12345.67);
+    expect(conflictingRetry.statusCode).toBe(409);
+    expect(conflictingRetry.json().error.code).toBe('IDEMPOTENCY_CONFLICT');
+    expect(otherSchoolSameKey.statusCode).toBe(201);
+    expect(otherSchoolSameKey.json().data.id).not.toBe(first.json().data.id);
+    expect(
+      db.paymentTransaction.filter(
+        (payment) => payment.schoolId === school.id && payment.idempotencyKey === 'checkout-phase6-key',
+      ),
+    ).toHaveLength(1);
+    expect(usersTooLarge.statusCode).toBe(400);
+    expect(usersTooLarge.json().error.code).toBe('VALIDATION_ERROR');
+    expect(usersPage.statusCode).toBe(200);
+    expect(usersPage.json().meta).toMatchObject({
+      page: 1,
+      limit: 20,
+      totalPages: expect.any(Number),
+    });
+    await app.close();
+  }, 15000);
+
+  it('Phase 6 schema alignment menjaga enum final, unique index, dan data existing migration-safe', () => {
+    const migration = readFileSync(
+      'prisma/migrations/20260718170000_phase6_schema_alignment/migration.sql',
+      'utf8',
+    );
+    const schema = readFileSync('prisma/schema.prisma', 'utf8');
+
+    expect(approvalDecisionSchema.safeParse({ decision: 'REJECT', revision: 1 }).success).toBe(false);
+    expect(approvalDecisionSchema.safeParse({ decision: 'REQUEST_REVISION', revision: 1 }).success).toBe(
+      true,
+    );
+    expect(schema).toContain('enum DocumentApprovalDecision');
+    expect(schema).toContain('APPROVE');
+    expect(schema).toContain('REQUEST_REVISION');
+    expect(schema).not.toContain('REJECT');
+    expect(schema).toContain('@@unique([schoolId, idempotencyKey])');
+    expect(migration).toContain("WHERE \"decision\"::text = 'REJECT'");
+    expect(migration).toContain('RAISE EXCEPTION');
+    expect(migration).toContain('duplicate_ai_idempotency');
+    expect(migration).toContain('CREATE UNIQUE INDEX "ai_generation_jobs_schoolId_idempotencyKey_key"');
+    expect(migration).toContain('ALTER COLUMN "updatedAt" DROP DEFAULT');
+    expect(migration).toContain('RENAME TO "curriculum_documents_school_doc_type_subject_phase_seq_key"');
+    expect(migration).toContain('RENAME TO "document_relations_source_target_type_key"');
+    expect(migration).not.toMatch(/\bTRUNCATE\b|\bDELETE\s+FROM\b|\bDROP\s+TABLE\b/i);
+  });
 });

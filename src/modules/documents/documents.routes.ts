@@ -1450,6 +1450,7 @@ export const documentRoutes = async (app: FastifyInstance) => {
     const content = await readLocalFile(attachment.storageKey, attachment.checksum);
     return reply
       .header('content-type', attachment.mimeType)
+      .header('content-length', content.length)
       .header(
         'content-disposition',
         `attachment; filename="${sanitizeDownloadFileName(attachment.originalName)}"`,
@@ -1783,6 +1784,7 @@ export const documentRoutes = async (app: FastifyInstance) => {
     );
     return reply
       .header('content-type', job.fileAttachment.mimeType)
+      .header('content-length', content.length)
       .header(
         'content-disposition',
         `attachment; filename="${sanitizeDownloadFileName(job.fileAttachment.originalName)}"`,

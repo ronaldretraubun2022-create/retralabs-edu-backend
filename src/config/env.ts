@@ -9,6 +9,11 @@ const envSchema = z.object({
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:5174'),
+  CORS_CREDENTIALS: z.coerce.boolean().default(true),
+  REFRESH_TOKEN_COOKIE_ENABLED: z.coerce.boolean().default(false),
+  REFRESH_TOKEN_COOKIE_NAME: z.string().trim().min(1).default('retralabs_refresh_token'),
+  REFRESH_TOKEN_COOKIE_SECURE: z.coerce.boolean().default(false),
+  REFRESH_TOKEN_COOKIE_SAME_SITE: z.enum(['Strict', 'Lax', 'None']).default('Lax'),
   ACCESS_TOKEN_SECRET: z.string().default('dev-access-token-secret-change-before-production'),
   REFRESH_TOKEN_SECRET: z.string().default('dev-refresh-token-secret-change-before-production'),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce

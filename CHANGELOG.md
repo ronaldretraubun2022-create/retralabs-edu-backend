@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 - 2026-07-18
+
+- Menambahkan endpoint terautentikasi `GET /api/v1/bootstrap` untuk kebutuhan frontend: user aktif, active school, schools aktif, role, permissions, subscription/FREE fallback, feature flags, quota, unread notification count, dan backend version.
+- Menstabilkan kontrak response/error envelope dengan `requestId`, error code frontend-friendly, dan redaksi data sensitif.
+- Menambahkan dukungan CORS credentials untuk origin development `http://localhost:5173` dan `http://localhost:5174` tanpa wildcard saat credentials aktif.
+- Memperjelas kontrak authentication, refresh rotation, optional refresh cookie, logout idempotent, active school token refresh, dan error auth stabil.
+- Menambahkan readiness endpoint `GET /api/v1/ready` untuk aplikasi, database, storage lokal, provider MOCK, dan versi backend.
+- Menambahkan idempotency retry untuk subscription checkout berbasis `Idempotency-Key`.
+- Memperkuat header download attachment/export dengan `Content-Length`, `Content-Disposition` aman, dan `X-Request-Id`.
+- Menambahkan test integrasi frontend untuk bootstrap, CORS, requestId, error schema, token expired/revoked, pagination limit, readiness, download header, idempotency, serialization, dan OpenAPI route coverage.
+- Menaikkan versi backend ke `0.6.0`.
+
 ## 0.5.0 - 2026-07-18
 
 - Menambahkan AI kurikulum tenant untuk `CLEAN_TRANSCRIPT`, generate CP/TP/ATP/PROTA/PROSEM/RPP/MODUL/KKTP/assessment, improve/summarize dokumen, dan review suggestions.

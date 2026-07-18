@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { RecordStatus, UserStatus } from '@prisma/client';
 import { env } from '../../config/env.js';
-import { conflict, forbidden, unauthorized } from '../../common/errors/app-error.js';
+import { AppError, conflict, forbidden, unauthorized } from '../../common/errors/app-error.js';
 import { success } from '../../common/utils/response.js';
 import { prisma } from '../../database/prisma.js';
 import {
@@ -34,6 +34,41 @@ import {
 } from './tokens.js';
 
 const genericLoginError = 'Email atau password salah.';
+const refreshCookieAttributes = () =>
+  [
+    `HttpOnly`,
+    `Path=${env.API_PREFIX}/auth`,
+    `Max-Age=${env.REFRESH_TOKEN_TTL_SECONDS}`,
+    `SameSite=${env.REFRESH_TOKEN_COOKIE_SAME_SITE}`,
+    ...(env.REFRESH_TOKEN_COOKIE_SECURE ? ['Secure'] : []),
+  ].join('; ');
+
+const setRefreshCookie = (reply: any, refreshToken: string) => {
+  if (!env.REFRESH_TOKEN_COOKIE_ENABLED) return;
+  reply.header(
+    'set-cookie',
+    `${env.REFRESH_TOKEN_COOKIE_NAME}=${encodeURIComponent(refreshToken)}; ${refreshCookieAttributes()}`,
+  );
+};
+
+const clearRefreshCookie = (reply: any) => {
+  if (!env.REFRESH_TOKEN_COOKIE_ENABLED) return;
+  reply.header(
+    'set-cookie',
+    `${env.REFRESH_TOKEN_COOKIE_NAME}=; HttpOnly; Path=${env.API_PREFIX}/auth; Max-Age=0; SameSite=${env.REFRESH_TOKEN_COOKIE_SAME_SITE}`,
+  );
+};
+
+const cookieRefreshToken = (request: FastifyRequest) => {
+  const cookie = request.headers.cookie;
+  if (!cookie) return undefined;
+  const prefix = `${env.REFRESH_TOKEN_COOKIE_NAME}=`;
+  return cookie
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(prefix))
+    ?.slice(prefix.length);
+};
 
 const safeUserSelect = {
   id: true,
@@ -137,13 +172,19 @@ const findActiveMembership = async (user: any, activeSchoolId?: string | null) =
       include: membershipInclude,
     });
     if (!membership && user.systemRole !== 'SUPER_ADMIN') {
-      throw forbidden('User tidak memiliki akses ke sekolah tersebut.');
+      const inactiveMembership = await prisma.schoolMembership.findFirst({
+        where: { userId: user.id, schoolId: activeSchoolId, school: { deletedAt: null } },
+      });
+      if (inactiveMembership) {
+        throw new AppError('MEMBERSHIP_INACTIVE', 'Membership sekolah tersebut tidak aktif.', 403);
+      }
+      throw new AppError('TENANT_ACCESS_DENIED', 'User tidak memiliki akses ke sekolah tersebut.', 403);
     }
     if (!membership && user.systemRole === 'SUPER_ADMIN') {
       const school = await prisma.school.findFirst({
         where: { id: activeSchoolId, deletedAt: null },
       });
-      if (!school) throw forbidden('Sekolah aktif tidak valid.');
+      if (!school) throw new AppError('TENANT_ACCESS_DENIED', 'Sekolah aktif tidak valid.', 403);
     }
     return membership;
   }
@@ -222,12 +263,14 @@ export const authRoutes = async (app: FastifyInstance) => {
         where: { email: body.email, deletedAt: null },
       });
 
-      if (!user || user.status !== UserStatus.ACTIVE) throw unauthorized(genericLoginError);
-      if (user.lockedUntil && user.lockedUntil > new Date()) throw unauthorized(genericLoginError);
+      if (!user || user.status !== UserStatus.ACTIVE)
+        throw new AppError('INVALID_CREDENTIALS', genericLoginError, 401);
+      if (user.lockedUntil && user.lockedUntil > new Date())
+        throw new AppError('ACCOUNT_LOCKED', 'Akun terkunci sementara.', 401);
 
       if (!verifyPassword(body.password, user.passwordHash)) {
         await registerFailedLogin(user);
-        throw unauthorized(genericLoginError);
+        throw new AppError('INVALID_CREDENTIALS', genericLoginError, 401);
       }
 
       const passwordHash = passwordNeedsRehash(user.passwordHash)
@@ -244,34 +287,38 @@ export const authRoutes = async (app: FastifyInstance) => {
       });
 
       const data = await buildAuthResponse(request, updatedUser, body.activeSchoolId);
+      setRefreshCookie(reply, data.tokens.refreshToken);
       return reply.status(200).send(success(data));
     },
   );
 
-  app.post('/auth/refresh', async (request) => {
+  app.post('/auth/refresh', async (request, reply) => {
     const body = refreshSchema.parse(request.body);
-    const payload = verifyRefreshToken(body.refreshToken);
+    const refreshToken = body.refreshToken ?? cookieRefreshToken(request);
+    if (!refreshToken) throw new AppError('REFRESH_TOKEN_INVALID', 'Refresh token tidak valid.', 401);
+    const payload = verifyRefreshToken(decodeURIComponent(refreshToken));
     const session = await prisma.refreshSession.findFirst({
       where: {
         id: payload.sid,
         userId: payload.sub,
-        tokenHash: hashToken(body.refreshToken),
+        tokenHash: hashToken(decodeURIComponent(refreshToken)),
       },
       include: { user: true },
     });
 
-    if (!session) throw unauthorized('Refresh token tidak valid.');
+    if (!session) throw new AppError('REFRESH_TOKEN_INVALID', 'Refresh token tidak valid.', 401);
     if (session.revokedAt) {
       await prisma.refreshSession.update({
         where: { id: session.id },
         data: { reuseDetectedAt: new Date() },
       });
       await revokeAllUserSessions(session.userId);
-      throw unauthorized('Refresh token tidak valid.');
+      throw new AppError('SESSION_REVOKED', 'Sesi refresh sudah dicabut.', 401);
     }
-    if (session.expiresAt <= new Date()) throw unauthorized('Refresh token tidak valid.');
+    if (session.expiresAt <= new Date())
+      throw new AppError('REFRESH_TOKEN_INVALID', 'Refresh token tidak valid.', 401);
     if (session.user.status !== UserStatus.ACTIVE || session.user.deletedAt) {
-      throw unauthorized('Refresh token tidak valid.');
+      throw new AppError('REFRESH_TOKEN_INVALID', 'Refresh token tidak valid.', 401);
     }
 
     await prisma.refreshSession.update({
@@ -279,17 +326,21 @@ export const authRoutes = async (app: FastifyInstance) => {
       data: { revokedAt: new Date() },
     });
 
-    return success(
-      await buildAuthResponse(request, session.user, body.activeSchoolId ?? session.activeSchoolId),
-    );
+    const response = await buildAuthResponse(request, session.user, body.activeSchoolId ?? session.activeSchoolId);
+    setRefreshCookie(reply, response.tokens.refreshToken);
+    return success(response);
   });
 
-  app.post('/auth/logout', async (request) => {
+  app.post('/auth/logout', async (request, reply) => {
     const body = logoutSchema.parse(request.body);
-    await prisma.refreshSession.updateMany({
-      where: { tokenHash: hashToken(body.refreshToken), revokedAt: null },
-      data: { revokedAt: new Date() },
-    });
+    const refreshToken = body.refreshToken ?? cookieRefreshToken(request);
+    if (refreshToken) {
+      await prisma.refreshSession.updateMany({
+        where: { tokenHash: hashToken(decodeURIComponent(refreshToken)), revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+    }
+    clearRefreshCookie(reply);
     return success({ loggedOut: true });
   });
 
@@ -311,7 +362,7 @@ export const authRoutes = async (app: FastifyInstance) => {
     const session = await prisma.refreshSession.findFirst({
       where: { id, userId: request.auth!.userId },
     });
-    if (!session) throw forbidden('Sesi tidak ditemukan.');
+    if (!session) throw new AppError('RESOURCE_NOT_FOUND', 'Sesi tidak ditemukan.', 404);
     const updated = await prisma.refreshSession.update({
       where: { id },
       data: { revokedAt: new Date() },

@@ -7,12 +7,22 @@ import { env } from '../config/env.js';
 export const registerSecurityPlugins = async (app: FastifyInstance) => {
   await app.register(helmet);
   await app.register(cors, {
+    credentials: env.CORS_CREDENTIALS,
+    allowedHeaders: [
+      'Authorization',
+      'Content-Type',
+      'Idempotency-Key',
+      'If-Match',
+      'X-Request-Id',
+      'X-Payment-Signature',
+    ],
+    exposedHeaders: ['X-Request-Id', 'Content-Disposition', 'Content-Length'],
     origin: (origin, callback) => {
       if (!origin || env.CORS_ORIGINS.includes(origin)) {
         callback(null, true);
         return;
       }
-      callback(new Error('Origin tidak diizinkan oleh CORS.'), false);
+      callback(null, false);
     },
   });
   await app.register(rateLimit, {

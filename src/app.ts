@@ -17,23 +17,48 @@ import { documentRoutes } from './modules/documents/documents.routes.js';
 import { billingRoutes } from './modules/billing/billing.routes.js';
 import { aiRoutes } from './modules/ai/ai.routes.js';
 import { notificationRoutes } from './modules/notifications/notifications.routes.js';
+import { bootstrapRoutes } from './modules/bootstrap/bootstrap.routes.js';
+
+const requestIdPattern = /^[A-Za-z0-9._:-]{8,128}$/;
+
+const incomingRequestId = (request: { headers: Record<string, string | string[] | undefined> }) => {
+  const header = request.headers['x-request-id'];
+  const value = Array.isArray(header) ? header[0] : header;
+  return value && requestIdPattern.test(value) ? value : randomUUID();
+};
 
 export const buildApp = async () => {
   const app = Fastify({
     logger: {
       level: env.LOG_LEVEL,
-      redact: ['req.headers.authorization', 'req.headers.cookie'],
+      redact: [
+        'req.headers.authorization',
+        'req.headers.cookie',
+        'res.headers.set-cookie',
+        'req.headers.x-api-key',
+        'req.headers.x-payment-signature',
+        'req.body.password',
+        'req.body.currentPassword',
+        'req.body.newPassword',
+        'req.body.refreshToken',
+        'req.body.token',
+        'req.body.contentBase64',
+      ],
     },
     bodyLimit: Math.ceil(env.FILE_MAX_SIZE_MB * 1024 * 1024 * 1.4),
-    genReqId: () => randomUUID(),
+    genReqId: incomingRequestId,
   });
 
   registerErrorHandler(app);
   await registerSecurityPlugins(app);
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+  });
 
   await app.register(
     async (api) => {
       await api.register(healthRoutes);
+      await api.register(bootstrapRoutes);
       await api.register(authRoutes);
       await api.register(userRoutes);
       await api.register(membershipRoutes);

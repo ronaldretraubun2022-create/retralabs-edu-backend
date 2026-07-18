@@ -17,3 +17,8 @@ export const conflict = (message = 'Data sudah digunakan.', details: unknown[] =
 
 export const validationError = (message = 'Data tidak valid.', details: unknown[] = []) =>
   new AppError('VALIDATION_ERROR', message, 400, details);
+
+export const unauthorized = (message = 'Autentikasi diperlukan.') =>
+  new AppError('UNAUTHORIZED', message, 401);
+
+export const forbidden = (message = 'Akses ditolak.') => new AppError('FORBIDDEN', message, 403);

@@ -1,6 +1,6 @@
 # RetraLabs Edu Backend
 
-Backend REST API untuk RetraLabs Edu. Phase 1 membangun fondasi API, database PostgreSQL, multi-sekolah, multi-jenjang, CRUD master data, soft delete, seed, dan test.
+Backend REST API untuk RetraLabs Edu. Phase 2 mencakup fondasi API, database PostgreSQL, multi-sekolah, multi-jenjang, CRUD master data, authentication, RBAC, tenant sekolah, soft delete, seed, dan test.
 
 ## Stack
 
@@ -26,6 +26,16 @@ APP_NAME=RetraLabs Edu API
 API_PREFIX=/api/v1
 LOG_LEVEL=info
 CORS_ORIGINS=http://localhost:5173,http://localhost:5174
+ACCESS_TOKEN_SECRET=change-before-production-access-secret-min-32-chars
+REFRESH_TOKEN_SECRET=change-before-production-refresh-secret-min-32-chars
+ACCESS_TOKEN_TTL_SECONDS=900
+REFRESH_TOKEN_TTL_SECONDS=2592000
+PASSWORD_RESET_TTL_SECONDS=1800
+LOGIN_MAX_ATTEMPTS=5
+LOGIN_LOCKOUT_SECONDS=900
+SEED_OWNER_EMAIL=owner@example.test
+SEED_OWNER_PASSWORD=change-before-production-owner-password
+SEED_ADMIN_PASSWORD=change-before-production-admin-password
 ```
 
 Jangan menyimpan password database asli ke repository.
@@ -83,8 +93,11 @@ src/
     schemas/
     utils/
   modules/
+    auth/
     health/
+    memberships/
     schools/
+    users/
     teachers/
     subjects/
     classrooms/
@@ -104,6 +117,10 @@ prisma/
 - `Classroom`: kelas per sekolah, grade, fase, dan field SMK opsional.
 - `AcademicYear`: tahun ajaran per sekolah.
 - `Semester`: semester ganjil/genap per tahun ajaran dan sekolah.
+- `User`: akun login internal.
+- `SchoolMembership`: role user per sekolah.
+- `RefreshSession`: sesi refresh token yang disimpan sebagai hash.
+- `PasswordResetToken`: token reset password sekali pakai yang disimpan sebagai hash.
 
 Semua relasi utama memakai UUID dan foreign key PostgreSQL.
 
@@ -170,7 +187,85 @@ Prefix: `/api/v1`
 - `GET /health`
 - `GET /health/database`
 
+### Auth
+
+- `POST /auth/login`
+- `POST /auth/refresh`
+- `POST /auth/logout`
+- `POST /auth/logout-all`
+- `GET /auth/sessions`
+- `DELETE /auth/sessions/:id`
+- `POST /auth/change-password`
+- `POST /auth/password-reset/request`
+- `POST /auth/password-reset/confirm`
+- `GET /auth/me`
+- `GET /auth/schools`
+- `PATCH /auth/active-school`
+
+Password disimpan dengan Argon2id. Refresh token disimpan sebagai hash, dirotasi saat refresh, dan reuse token yang sudah direvoke akan menandai sesi serta merevoke sesi aktif user.
+
+`PATCH /auth/active-school` adalah endpoint pemilihan sekolah aktif. Sekolah aktif hanya dapat dipilih dari membership aktif milik user, kecuali `SUPER_ADMIN`.
+
+## Role dan Permission
+
+- `SUPER_ADMIN`: global admin, mengelola master sekolah dan dapat mengakses endpoint legacy lintas sekolah.
+- `OWNER`: role membership sekolah, dapat memiliki beberapa sekolah, memilih sekolah aktif, dan mengelola tenant yang dimilikinya.
+- `SCHOOL_ADMIN`: mengelola user, membership terbatas, dan data tenant sekolah aktif.
+- `PRINCIPAL`: membaca data tenant dan membership.
+- `TEACHER`: membaca data tenant.
+- `OPERATOR`: membaca dan menulis data tenant operasional.
+- `SUPERVISOR`: membaca data tenant, tanpa write.
+- `GUEST`: akses terbatas ke `/auth/schools` dan `/tenant/school`.
+
+`OWNER` adalah role membership sekolah, sehingga aksesnya tetap berbasis membership aktif. OWNER tidak otomatis mendapat akses ke sekolah lain yang tidak memiliki membership.
+
+Role assignment:
+
+- `SUPER_ADMIN` dapat memberi semua role.
+- `OWNER` dapat memberi `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`, `GUEST`.
+- `SCHOOL_ADMIN` dapat memberi `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`, `GUEST`.
+- Role lain tidak dapat menaikkan role user.
+
+### Tenant Sekolah
+
+Endpoint tenant wajib memakai header:
+
+```text
+Authorization: Bearer <accessToken>
+```
+
+Semua endpoint `/tenant/*` mengambil tenant dari `activeSchoolId` di token, bukan dari request body/query/path.
+
+- `GET /tenant/school`
+- `GET /tenant/memberships`
+- `POST /tenant/memberships`
+- `PATCH /tenant/memberships/:id`
+- `DELETE /tenant/memberships/:id`
+- `POST /tenant/teachers`
+- `GET /tenant/teachers`
+- `GET /tenant/teachers/:id`
+- `PATCH /tenant/teachers/:id`
+- `DELETE /tenant/teachers/:id`
+- `PATCH /tenant/teachers/:id/restore`
+
+Pola `/tenant/teachers` juga tersedia untuk `subjects`, `classrooms`, `academic-years`, dan `semesters`.
+
+### Users
+
+Endpoint `/users` selalu memakai `activeSchoolId` dari token.
+
+- `POST /users`
+- `GET /users`
+- `GET /users/:id`
+- `PATCH /users/:id`
+- `DELETE /users/:id`
+- `PATCH /users/:id/restore`
+
+`DELETE /users/:id` memakai soft delete akun hanya jika user tidak memiliki membership aktif di sekolah lain. Jika user masih terhubung ke sekolah lain, gunakan endpoint membership untuk menonaktifkan membership pada tenant aktif.
+
 ### Schools
+
+Endpoint master legacy tetap tersedia untuk kompatibilitas, tetapi seluruh endpoint di bawah ini wajib auth. `/schools` hanya untuk `SUPER_ADMIN`; endpoint nested `/schools/:schoolId/*` hanya untuk `SUPER_ADMIN` atau user dengan `activeSchoolId` token yang sama dengan `:schoolId`.
 
 - `POST /schools`
 - `GET /schools`
@@ -178,6 +273,13 @@ Prefix: `/api/v1`
 - `PATCH /schools/:id`
 - `DELETE /schools/:id`
 - `PATCH /schools/:id/restore`
+
+### School Memberships
+
+- `POST /schools/:schoolId/memberships`
+- `GET /schools/:schoolId/memberships`
+- `PATCH /schools/:schoolId/memberships/:id`
+- `DELETE /schools/:schoolId/memberships/:id`
 
 ### Teachers
 
@@ -218,6 +320,6 @@ Endpoint list mendukung:
 - `phase`
 - `includeDeleted`
 
-## Batasan Phase 1
+## Batasan Phase 2
 
-Belum mencakup authentication, RBAC, workflow dokumen, upload file, pembayaran, AI Assistant, email, notifikasi, integrasi frontend, dan deployment production.
+Belum mencakup workflow dokumen, upload file, pembayaran, AI Assistant, email, notifikasi, integrasi frontend, dan deployment production.

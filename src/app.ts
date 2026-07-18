@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { env } from './config/env.js';
 import { registerErrorHandler } from './plugins/error-handler.js';
 import { registerSecurityPlugins } from './plugins/security.js';
+import { authRoutes } from './modules/auth/auth.routes.js';
+import { userRoutes } from './modules/users/users.routes.js';
+import { membershipRoutes } from './modules/memberships/memberships.routes.js';
 import { healthRoutes } from './modules/health/health.routes.js';
 import { schoolRoutes } from './modules/schools/schools.routes.js';
 import { teacherRoutes } from './modules/teachers/teachers.routes.js';
@@ -27,6 +30,9 @@ export const buildApp = async () => {
   await app.register(
     async (api) => {
       await api.register(healthRoutes);
+      await api.register(authRoutes);
+      await api.register(userRoutes);
+      await api.register(membershipRoutes);
       await api.register(schoolRoutes);
       await api.register(teacherRoutes);
       await api.register(subjectRoutes);

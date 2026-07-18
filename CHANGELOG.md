@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 - 2026-07-18
+
+- Menambahkan authentication email/password dengan password hash Argon2id dan token access/refresh.
+- Menambahkan RBAC global dan per sekolah melalui `User`, `SchoolMembership`, dan `RefreshSession`.
+- Menambahkan endpoint `/api/v1/auth/*` untuk login, refresh rotation, logout, logout-all, revoke session, profil user, switch sekolah aktif, change password, dan reset password berbasis token hash.
+- Menambahkan role final `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`, dan `GUEST`; migrasi kompatibel memetakan legacy `STAFF` ke `OPERATOR`.
+- Menambahkan endpoint tenant `/api/v1/tenant/*` yang selalu memakai `activeSchoolId` dari token.
+- Menambahkan endpoint `/api/v1/users` untuk user management berbasis tenant aktif.
+- Menambahkan endpoint `/api/v1/schools/:schoolId/memberships` untuk CRUD membership sekolah dengan guard path tenant.
+- Menambahkan endpoint `/api/v1/auth/schools` untuk daftar sekolah dari membership aktif user login.
+- Melindungi endpoint master Phase 1 kecuali health check.
+- Menambahkan account lockout login dan deteksi reuse refresh token.
+- Menambahkan seed idempotent untuk super admin, OWNER dari environment, dan seluruh role sekolah final.
+- Menambahkan OpenAPI awal untuk endpoint Auth, Users, Schools, Memberships, dan Tenant.
+- Menambahkan test Phase 2 untuk auth, isolasi tenant, RBAC, user management, membership, role baru, dan regresi Phase 1.
+
 ## 0.1.0 - 2026-07-18
 
 - Membuat fondasi backend RetraLabs Edu dengan Fastify, TypeScript, Prisma, PostgreSQL, Zod, Vitest, ESLint, dan Prettier.

@@ -9,6 +9,29 @@ const envSchema = z.object({
   API_PREFIX: z.string().startsWith('/').default('/api/v1'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   CORS_ORIGINS: z.string().default('http://localhost:5173,http://localhost:5174'),
+  ACCESS_TOKEN_SECRET: z.string().default('dev-access-token-secret-change-before-production'),
+  REFRESH_TOKEN_SECRET: z.string().default('dev-refresh-token-secret-change-before-production'),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(15 * 60),
+  REFRESH_TOKEN_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(30 * 24 * 60 * 60),
+  PASSWORD_RESET_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(30 * 60),
+  LOGIN_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  LOGIN_LOCKOUT_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(15 * 60),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -16,6 +39,23 @@ const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
   const details = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
   throw new Error(`Environment tidak valid:\n${details.join('\n')}`);
+}
+
+if (parsed.data.NODE_ENV === 'production') {
+  const weakSecrets = [
+    ['ACCESS_TOKEN_SECRET', parsed.data.ACCESS_TOKEN_SECRET],
+    ['REFRESH_TOKEN_SECRET', parsed.data.REFRESH_TOKEN_SECRET],
+  ].filter(
+    ([, value]) => String(value).includes('change-before-production') || String(value).length < 32,
+  );
+
+  if (weakSecrets.length > 0) {
+    throw new Error(
+      `Environment tidak valid:\n${weakSecrets
+        .map(([key]) => `${key}: wajib diisi secret production minimal 32 karakter.`)
+        .join('\n')}`,
+    );
+  }
 }
 
 export const env = {

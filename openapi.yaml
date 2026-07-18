@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: RetraLabs Edu Backend API
-  version: 0.6.0
+  version: 0.6.1
   description: Backend Phase 6A API untuk authentication, RBAC, tenant sekolah, kurikulum, approval, versioning, audit, export, AI, billing, kuota, notifikasi internal, dan dukungan integrasi frontend.
 servers:
   - url: http://localhost:3000/api/v1
@@ -71,7 +71,7 @@ paths:
               $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
-          description: Access token, refresh token, user, active school, dan membership aktif.
+          description: Access token, user, active school, membership aktif, dan Set-Cookie refresh token bila cookie mode aktif.
         '401':
           description: Login gagal atau akun terkunci.
   /auth/refresh:
@@ -87,7 +87,7 @@ paths:
               $ref: '#/components/schemas/RefreshRequest'
       responses:
         '200':
-          description: Token baru.
+          description: Access token baru dan Set-Cookie refresh token hasil rotation bila cookie mode aktif.
         '401':
           description: Refresh token tidak valid, expired, revoked, atau reuse terdeteksi.
   /auth/logout:
@@ -103,14 +103,14 @@ paths:
               $ref: '#/components/schemas/RefreshRequest'
       responses:
         '200':
-          description: Logout berhasil.
+          description: Logout berhasil dan refresh cookie dihapus bila cookie mode aktif.
   /auth/logout-all:
     post:
       tags: [Auth]
       summary: Revoke semua sesi refresh user login.
       responses:
         '200':
-          description: Semua sesi user direvoke.
+          description: Semua sesi user direvoke dan refresh cookie dihapus bila cookie mode aktif.
   /auth/sessions:
     get:
       tags: [Auth]
@@ -1396,6 +1396,17 @@ paths:
       responses:
         '200':
           description: Usage ledger tenant aktif.
+  /usage/summary:
+    get:
+      tags: [Billing]
+      summary: Snapshot usage summary tenant aktif dari activeSchoolId token.
+      responses:
+        '200':
+          description: Ringkasan allocated, used, remaining, periodStart, dan periodEnd untuk AI dan storage.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageSummaryResponse'
   /usage/adjustments:
     post:
       tags: [Billing]
@@ -1847,7 +1858,7 @@ components:
           type: integer
         backendVersion:
           type: string
-          example: 0.6.0
+          example: 0.6.1
     SchoolRole:
       type: string
       enum:
@@ -1872,10 +1883,13 @@ components:
           format: uuid
     RefreshRequest:
       type: object
-      required: [refreshToken]
       properties:
         refreshToken:
           type: string
+          description: Optional bila refresh cookie HttpOnly aktif.
+        activeSchoolId:
+          type: string
+          format: uuid
     ChangePasswordRequest:
       type: object
       required: [currentPassword, newPassword]
@@ -2227,6 +2241,63 @@ components:
         metadata:
           type: object
           additionalProperties: true
+    UsageSummaryBucket:
+      type: object
+      required: [allocated, used, remaining, periodStart, periodEnd]
+      properties:
+        allocated:
+          type: number
+        used:
+          type: number
+        remaining:
+          type: number
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+    UsageSummary:
+      type: object
+      required: [periodStart, periodEnd, usage, quotas]
+      properties:
+        subscription:
+          type:
+            - object
+            - 'null'
+          additionalProperties: true
+        plan:
+          type: object
+          additionalProperties: true
+        source:
+          type: string
+          enum: [SUBSCRIPTION, FREE]
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+        usage:
+          type: object
+          required: [AI, STORAGE]
+          properties:
+            AI:
+              $ref: '#/components/schemas/UsageSummaryBucket'
+            STORAGE:
+              $ref: '#/components/schemas/UsageSummaryBucket'
+        quotas:
+          type: object
+          properties:
+            AI_UNIT:
+              $ref: '#/components/schemas/UsageSummaryBucket'
+    UsageSummaryResponse:
+      allOf:
+        - $ref: '#/components/schemas/SuccessEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/UsageSummary'
     AiFeature:
       type: string
       enum:

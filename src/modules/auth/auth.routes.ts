@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { RecordStatus, UserStatus } from '@prisma/client';
 import { env } from '../../config/env.js';
 import { AppError, conflict, forbidden, unauthorized } from '../../common/errors/app-error.js';
@@ -18,11 +18,7 @@ import {
   updateTenantMemberSchema,
 } from './auth.schemas.js';
 import { getActiveSchoolId, requireAuth, requireTenantRole } from './auth.guard.js';
-import {
-  canAssignSchoolRole,
-  membershipReadRoles,
-  membershipWriteRoles,
-} from './roles.js';
+import { canAssignSchoolRole, membershipReadRoles, membershipWriteRoles } from './roles.js';
 import { createPlainToken, hashPassword, passwordNeedsRehash, verifyPassword } from './password.js';
 import {
   createAccessToken,
@@ -34,40 +30,31 @@ import {
 } from './tokens.js';
 
 const genericLoginError = 'Email atau password salah.';
-const refreshCookieAttributes = () =>
-  [
-    `HttpOnly`,
-    `Path=${env.API_PREFIX}/auth`,
-    `Max-Age=${env.REFRESH_TOKEN_TTL_SECONDS}`,
-    `SameSite=${env.REFRESH_TOKEN_COOKIE_SAME_SITE}`,
-    ...(env.REFRESH_TOKEN_COOKIE_SECURE ? ['Secure'] : []),
-  ].join('; ');
+const refreshCookieSecure = () => env.NODE_ENV === 'production' || env.REFRESH_TOKEN_COOKIE_SECURE;
+const refreshCookieOptions = () =>
+  ({
+    httpOnly: true,
+    path: env.REFRESH_TOKEN_COOKIE_PATH,
+    sameSite: env.REFRESH_TOKEN_COOKIE_SAME_SITE,
+    secure: refreshCookieSecure(),
+  }) as const;
 
-const setRefreshCookie = (reply: any, refreshToken: string) => {
+const setRefreshCookie = (reply: FastifyReply, refreshToken: string) => {
   if (!env.REFRESH_TOKEN_COOKIE_ENABLED) return;
-  reply.header(
-    'set-cookie',
-    `${env.REFRESH_TOKEN_COOKIE_NAME}=${encodeURIComponent(refreshToken)}; ${refreshCookieAttributes()}`,
-  );
+  reply.setCookie(env.REFRESH_TOKEN_COOKIE_NAME, refreshToken, {
+    ...refreshCookieOptions(),
+    maxAge: env.REFRESH_TOKEN_TTL_SECONDS,
+  });
 };
 
-const clearRefreshCookie = (reply: any) => {
+const clearRefreshCookie = (reply: FastifyReply) => {
   if (!env.REFRESH_TOKEN_COOKIE_ENABLED) return;
-  reply.header(
-    'set-cookie',
-    `${env.REFRESH_TOKEN_COOKIE_NAME}=; HttpOnly; Path=${env.API_PREFIX}/auth; Max-Age=0; SameSite=${env.REFRESH_TOKEN_COOKIE_SAME_SITE}`,
-  );
+  reply.clearCookie(env.REFRESH_TOKEN_COOKIE_NAME, refreshCookieOptions());
 };
 
 const cookieRefreshToken = (request: FastifyRequest) => {
-  const cookie = request.headers.cookie;
-  if (!cookie) return undefined;
-  const prefix = `${env.REFRESH_TOKEN_COOKIE_NAME}=`;
-  return cookie
-    .split(';')
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(prefix))
-    ?.slice(prefix.length);
+  const refreshToken = request.cookies?.[env.REFRESH_TOKEN_COOKIE_NAME];
+  return typeof refreshToken === 'string' && refreshToken.length > 0 ? refreshToken : undefined;
 };
 
 const safeUserSelect = {
@@ -178,7 +165,11 @@ const findActiveMembership = async (user: any, activeSchoolId?: string | null) =
       if (inactiveMembership) {
         throw new AppError('MEMBERSHIP_INACTIVE', 'Membership sekolah tersebut tidak aktif.', 403);
       }
-      throw new AppError('TENANT_ACCESS_DENIED', 'User tidak memiliki akses ke sekolah tersebut.', 403);
+      throw new AppError(
+        'TENANT_ACCESS_DENIED',
+        'User tidak memiliki akses ke sekolah tersebut.',
+        403,
+      );
     }
     if (!membership && user.systemRole === 'SUPER_ADMIN') {
       const school = await prisma.school.findFirst({
@@ -229,6 +220,17 @@ const buildAuthResponse = async (
       tokenType: 'Bearer',
       accessToken: buildAccessToken(user, membership, selectedSchoolId),
       refreshToken,
+    },
+  };
+};
+
+const publicAuthResponse = (data: Awaited<ReturnType<typeof buildAuthResponse>>) => {
+  if (!env.REFRESH_TOKEN_COOKIE_ENABLED) return data;
+  return {
+    ...data,
+    tokens: {
+      tokenType: data.tokens.tokenType,
+      accessToken: data.tokens.accessToken,
     },
   };
 };
@@ -288,20 +290,21 @@ export const authRoutes = async (app: FastifyInstance) => {
 
       const data = await buildAuthResponse(request, updatedUser, body.activeSchoolId);
       setRefreshCookie(reply, data.tokens.refreshToken);
-      return reply.status(200).send(success(data));
+      return reply.status(200).send(success(publicAuthResponse(data)));
     },
   );
 
   app.post('/auth/refresh', async (request, reply) => {
-    const body = refreshSchema.parse(request.body);
+    const body = refreshSchema.parse(request.body ?? {});
     const refreshToken = body.refreshToken ?? cookieRefreshToken(request);
-    if (!refreshToken) throw new AppError('REFRESH_TOKEN_INVALID', 'Refresh token tidak valid.', 401);
-    const payload = verifyRefreshToken(decodeURIComponent(refreshToken));
+    if (!refreshToken)
+      throw new AppError('REFRESH_TOKEN_INVALID', 'Refresh token tidak valid.', 401);
+    const payload = verifyRefreshToken(refreshToken);
     const session = await prisma.refreshSession.findFirst({
       where: {
         id: payload.sid,
         userId: payload.sub,
-        tokenHash: hashToken(decodeURIComponent(refreshToken)),
+        tokenHash: hashToken(refreshToken),
       },
       include: { user: true },
     });
@@ -326,17 +329,21 @@ export const authRoutes = async (app: FastifyInstance) => {
       data: { revokedAt: new Date() },
     });
 
-    const response = await buildAuthResponse(request, session.user, body.activeSchoolId ?? session.activeSchoolId);
+    const response = await buildAuthResponse(
+      request,
+      session.user,
+      body.activeSchoolId ?? session.activeSchoolId,
+    );
     setRefreshCookie(reply, response.tokens.refreshToken);
-    return success(response);
+    return success(publicAuthResponse(response));
   });
 
   app.post('/auth/logout', async (request, reply) => {
-    const body = logoutSchema.parse(request.body);
+    const body = logoutSchema.parse(request.body ?? {});
     const refreshToken = body.refreshToken ?? cookieRefreshToken(request);
     if (refreshToken) {
       await prisma.refreshSession.updateMany({
-        where: { tokenHash: hashToken(decodeURIComponent(refreshToken)), revokedAt: null },
+        where: { tokenHash: hashToken(refreshToken), revokedAt: null },
         data: { revokedAt: new Date() },
       });
     }
@@ -344,8 +351,9 @@ export const authRoutes = async (app: FastifyInstance) => {
     return success({ loggedOut: true });
   });
 
-  app.post('/auth/logout-all', requireAuth, async (request) => {
+  app.post('/auth/logout-all', requireAuth, async (request, reply) => {
     await revokeAllUserSessions(request.auth!.userId);
+    clearRefreshCookie(reply);
     return success({ loggedOut: true });
   });
 
@@ -527,61 +535,68 @@ export const authRoutes = async (app: FastifyInstance) => {
     return success(memberships);
   });
 
-  app.post('/tenant/memberships', requireTenantRole(membershipWriteRoles), async (request, reply) => {
-    const schoolId = getActiveSchoolId(request);
-    const body = createTenantMemberSchema.parse(request.body);
-    if (!canAssignSchoolRole(request.auth!.systemRole, request.auth!.schoolRole, body.role)) {
-      throw forbidden('Role tidak boleh diberikan oleh user saat ini.');
-    }
-    const existingUser = await prisma.user.findFirst({
-      where: { email: body.email, deletedAt: null },
-    });
-
-    const result = await prisma.$transaction(async (tx) => {
-      const user =
-        existingUser ??
-        (await tx.user.create({
-          data: {
-            email: body.email,
-            displayName: body.displayName,
-            passwordHash: hashPassword(body.password),
-          },
-          select: safeUserSelect,
-        }));
-
-      if (existingUser) {
-        await tx.user.update({
-          where: { id: existingUser.id },
-          data: { displayName: body.displayName },
-        });
+  app.post(
+    '/tenant/memberships',
+    requireTenantRole(membershipWriteRoles),
+    async (request, reply) => {
+      const schoolId = getActiveSchoolId(request);
+      const body = createTenantMemberSchema.parse(request.body);
+      if (!canAssignSchoolRole(request.auth!.systemRole, request.auth!.schoolRole, body.role)) {
+        throw forbidden('Role tidak boleh diberikan oleh user saat ini.');
       }
-
-      const duplicate = await tx.schoolMembership.findFirst({
-        where: { userId: user.id, schoolId },
+      const existingUser = await prisma.user.findFirst({
+        where: { email: body.email, deletedAt: null },
       });
-      if (duplicate?.deletedAt) {
-        return tx.schoolMembership.update({
-          where: { id: duplicate.id },
-          data: { role: body.role, status: RecordStatus.ACTIVE, deletedAt: null },
+
+      const result = await prisma.$transaction(async (tx) => {
+        const user =
+          existingUser ??
+          (await tx.user.create({
+            data: {
+              email: body.email,
+              displayName: body.displayName,
+              passwordHash: hashPassword(body.password),
+            },
+            select: safeUserSelect,
+          }));
+
+        if (existingUser) {
+          await tx.user.update({
+            where: { id: existingUser.id },
+            data: { displayName: body.displayName },
+          });
+        }
+
+        const duplicate = await tx.schoolMembership.findFirst({
+          where: { userId: user.id, schoolId },
+        });
+        if (duplicate?.deletedAt) {
+          return tx.schoolMembership.update({
+            where: { id: duplicate.id },
+            data: { role: body.role, status: RecordStatus.ACTIVE, deletedAt: null },
+            include: { user: { select: safeUserSelect } },
+          });
+        }
+        if (duplicate) throw conflict('User sudah terdaftar di sekolah aktif.');
+
+        return tx.schoolMembership.create({
+          data: { userId: user.id, schoolId, role: body.role },
           include: { user: { select: safeUserSelect } },
         });
-      }
-      if (duplicate) throw conflict('User sudah terdaftar di sekolah aktif.');
-
-      return tx.schoolMembership.create({
-        data: { userId: user.id, schoolId, role: body.role },
-        include: { user: { select: safeUserSelect } },
       });
-    });
 
-    return reply.status(201).send(success(result));
-  });
+      return reply.status(201).send(success(result));
+    },
+  );
 
   app.patch('/tenant/memberships/:id', requireTenantRole(membershipWriteRoles), async (request) => {
     const schoolId = getActiveSchoolId(request);
     const { id } = membershipIdParamSchema.parse(request.params);
     const body = updateTenantMemberSchema.parse(request.body);
-    if (body.role && !canAssignSchoolRole(request.auth!.systemRole, request.auth!.schoolRole, body.role)) {
+    if (
+      body.role &&
+      !canAssignSchoolRole(request.auth!.systemRole, request.auth!.schoolRole, body.role)
+    ) {
       throw forbidden('Role tidak boleh diberikan oleh user saat ini.');
     }
     const membership = await prisma.schoolMembership.findFirst({
@@ -609,17 +624,21 @@ export const authRoutes = async (app: FastifyInstance) => {
     return success(updated);
   });
 
-  app.delete('/tenant/memberships/:id', requireTenantRole(membershipWriteRoles), async (request) => {
-    const schoolId = getActiveSchoolId(request);
-    const { id } = membershipIdParamSchema.parse(request.params);
-    const membership = await prisma.schoolMembership.findFirst({
-      where: { id, schoolId, deletedAt: null },
-    });
-    if (!membership) throw forbidden('Membership tidak ditemukan pada sekolah aktif.');
-    const updated = await prisma.schoolMembership.update({
-      where: { id },
-      data: { deletedAt: new Date(), status: RecordStatus.INACTIVE },
-    });
-    return success(updated);
-  });
+  app.delete(
+    '/tenant/memberships/:id',
+    requireTenantRole(membershipWriteRoles),
+    async (request) => {
+      const schoolId = getActiveSchoolId(request);
+      const { id } = membershipIdParamSchema.parse(request.params);
+      const membership = await prisma.schoolMembership.findFirst({
+        where: { id, schoolId, deletedAt: null },
+      });
+      if (!membership) throw forbidden('Membership tidak ditemukan pada sekolah aktif.');
+      const updated = await prisma.schoolMembership.update({
+        where: { id },
+        data: { deletedAt: new Date(), status: RecordStatus.INACTIVE },
+      });
+      return success(updated);
+    },
+  );
 };

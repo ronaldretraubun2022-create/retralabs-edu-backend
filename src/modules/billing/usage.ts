@@ -24,14 +24,14 @@ const currentPeriod = (subscription: any | null) => {
   return { periodStart, periodEnd };
 };
 
-export const getUsageUsed = async (
+const getUsageUsedForPeriod = async (
   schoolId: string,
   category: UsageCategory,
   feature: string | undefined,
+  periodStart: Date,
+  periodEnd: Date,
   delegate: Delegate = prisma,
 ) => {
-  const effective = await getEffectiveSubscription(schoolId, delegate);
-  const { periodStart, periodEnd } = currentPeriod(effective.subscription);
   const rows = await delegate.usageLedger.findMany({
     where: {
       schoolId,
@@ -43,12 +43,63 @@ export const getUsageUsed = async (
   return rows.reduce((total, row) => total + row.units * directionMultiplier[row.direction], 0);
 };
 
+export const getUsageUsed = async (
+  schoolId: string,
+  category: UsageCategory,
+  feature: string | undefined,
+  delegate: Delegate = prisma,
+) => {
+  const effective = await getEffectiveSubscription(schoolId, delegate);
+  const { periodStart, periodEnd } = currentPeriod(effective.subscription);
+  return getUsageUsedForPeriod(schoolId, category, feature, periodStart, periodEnd, delegate);
+};
+
+const usageBucket = (allocated: number, used: number, periodStart: Date, periodEnd: Date) => ({
+  allocated,
+  used,
+  remaining: Math.max(allocated - used, 0),
+  periodStart,
+  periodEnd,
+});
+
+export const getUsageSummary = async (schoolId: string, delegate: Delegate = prisma) => {
+  const effective = await getEffectiveSubscription(schoolId, delegate);
+  const { periodStart, periodEnd } = currentPeriod(effective.subscription);
+  const [aiUsed, storageUsed] = await Promise.all([
+    getUsageUsedForPeriod(schoolId, 'AI', undefined, periodStart, periodEnd, delegate),
+    getUsageUsedForPeriod(schoolId, 'STORAGE', undefined, periodStart, periodEnd, delegate),
+  ]);
+  const ai = usageBucket(Number(effective.plan.aiUnits ?? 0), aiUsed, periodStart, periodEnd);
+  const storage = usageBucket(
+    Number(effective.plan.storageBytes ?? 0),
+    storageUsed,
+    periodStart,
+    periodEnd,
+  );
+
+  return {
+    subscription: effective.subscription,
+    plan: effective.plan,
+    source: effective.source,
+    periodStart,
+    periodEnd,
+    usage: {
+      AI: ai,
+      STORAGE: storage,
+    },
+    quotas: {
+      AI_UNIT: ai,
+    },
+  };
+};
+
 export const assertAiUnitsAvailable = async (
   schoolId: string,
   units: number,
   delegate: Delegate = prisma,
 ) => {
-  await (delegate as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`usage:${schoolId}:AI`}))`;
+  await (delegate as any)
+    .$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`usage:${schoolId}:AI`}))`;
   const effective = await getEffectiveSubscription(schoolId, delegate);
   const used = await getUsageUsed(schoolId, 'AI', undefined, delegate);
   const limit = Number(effective.plan.aiUnits ?? 0);
@@ -63,7 +114,8 @@ export const assertStorageAvailable = async (
   sizeBytes: number,
   delegate: Delegate = prisma,
 ) => {
-  await (delegate as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`usage:${schoolId}:STORAGE`}))`;
+  await (delegate as any)
+    .$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`usage:${schoolId}:STORAGE`}))`;
   const effective = await getEffectiveSubscription(schoolId, delegate);
   const used = await getUsageUsed(schoolId, 'STORAGE', undefined, delegate);
   const limit = Number(effective.plan.storageBytes ?? 0);

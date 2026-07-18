@@ -27,7 +27,7 @@ import { tenantReadRoles } from '../auth/roles.js';
 import { createInternalNotification } from '../notifications/service.js';
 import { getEffectiveSubscription } from './feature-gate.js';
 import { getPaymentProvider } from './payment-provider.js';
-import { getUsageUsed, recordUsage } from './usage.js';
+import { getUsageSummary, getUsageUsed, recordUsage } from './usage.js';
 
 const billingAdminRoles = ['OWNER', 'SCHOOL_ADMIN'] as any[];
 const usageAdjustRoles = ['OWNER', 'SCHOOL_ADMIN'] as any[];
@@ -36,12 +36,11 @@ const billingWriteGuard = requireTenantRole(billingAdminRoles);
 const usageAdjustGuard = requireTenantRole(usageAdjustRoles);
 const planAdminGuard = requireSystemRole(['SUPER_ADMIN']);
 
-const sensitiveKeyPattern = /password|token|secret|authorization|cookie|credential|checkoutUrl|raw/i;
+const sensitiveKeyPattern =
+  /password|token|secret|authorization|cookie|credential|checkoutUrl|raw/i;
 
 const safeAuditMetadata = (metadata: Record<string, unknown>) =>
-  Object.fromEntries(
-    Object.entries(metadata).filter(([key]) => !sensitiveKeyPattern.test(key)),
-  );
+  Object.fromEntries(Object.entries(metadata).filter(([key]) => !sensitiveKeyPattern.test(key)));
 
 const auditLog = (
   request: FastifyRequest,
@@ -237,7 +236,11 @@ export const billingRoutes = async (app: FastifyInstance) => {
       subscription: effective.subscription,
       plan: effective.plan,
       usage: {
-        AI: { limit: effective.plan.aiUnits, used: aiUsed, remaining: Math.max(effective.plan.aiUnits - aiUsed, 0) },
+        AI: {
+          limit: effective.plan.aiUnits,
+          used: aiUsed,
+          remaining: Math.max(effective.plan.aiUnits - aiUsed, 0),
+        },
         STORAGE: {
           limit: effective.plan.storageBytes,
           used: storageUsed,
@@ -245,7 +248,11 @@ export const billingRoutes = async (app: FastifyInstance) => {
         },
       },
       quotas: {
-        AI_UNIT: { limit: effective.plan.aiUnits, used: aiUsed, remaining: Math.max(effective.plan.aiUnits - aiUsed, 0) },
+        AI_UNIT: {
+          limit: effective.plan.aiUnits,
+          used: aiUsed,
+          remaining: Math.max(effective.plan.aiUnits - aiUsed, 0),
+        },
       },
     });
   };
@@ -288,7 +295,11 @@ export const billingRoutes = async (app: FastifyInstance) => {
       });
       if (existing) {
         if (existing.planId !== body.planId) {
-          throw new AppError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key sudah dipakai untuk request berbeda.', 409);
+          throw new AppError(
+            'IDEMPOTENCY_CONFLICT',
+            'Idempotency-Key sudah dipakai untuk request berbeda.',
+            409,
+          );
         }
         return reply.status(200).send(success(existing));
       }
@@ -364,11 +375,18 @@ export const billingRoutes = async (app: FastifyInstance) => {
     const payment = await prisma.paymentTransaction.findFirst({ where: { id, schoolId } });
     if (!payment) throw notFound('Pembayaran tidak ditemukan.');
     if (payment.status === 'PAID') return success(payment);
-    if (payment.status !== 'PENDING') throw conflict('Pembayaran tidak berada pada status PENDING.');
+    if (payment.status !== 'PENDING')
+      throw conflict('Pembayaran tidak berada pada status PENDING.');
     const plan = await prisma.subscriptionPlan.findFirst({ where: { id: payment.planId } });
     if (!plan) throw notFound('Paket langganan tidak ditemukan.');
     const result = await prisma.$transaction(async (tx) => {
-      const subscription = await activateSubscription(schoolId, plan, payment.id, request, tx as any);
+      const subscription = await activateSubscription(
+        schoolId,
+        plan,
+        payment.id,
+        request,
+        tx as any,
+      );
       await createInternalNotification(
         {
           schoolId,
@@ -396,8 +414,11 @@ export const billingRoutes = async (app: FastifyInstance) => {
     const { id } = uuidParamSchema.parse(request.params);
     const payment = await prisma.paymentTransaction.findFirst({ where: { id, schoolId } });
     if (!payment) throw notFound('Pembayaran tidak ditemukan.');
-    if (payment.status !== 'PENDING') throw conflict('Hanya pembayaran PENDING yang dapat dibatalkan.');
-    await getPaymentProvider(payment.provider as any).cancelPayment(payment.externalReference ?? payment.invoiceNumber);
+    if (payment.status !== 'PENDING')
+      throw conflict('Hanya pembayaran PENDING yang dapat dibatalkan.');
+    await getPaymentProvider(payment.provider as any).cancelPayment(
+      payment.externalReference ?? payment.invoiceNumber,
+    );
     const updated = await prisma.paymentTransaction.update({
       where: { id },
       data: { status: 'CANCELLED', failedAt: new Date() },
@@ -490,6 +511,11 @@ export const billingRoutes = async (app: FastifyInstance) => {
     return paginated(data, query.page, query.limit, total);
   });
 
+  app.get('/usage/summary', billingReadGuard, async (request) => {
+    const schoolId = getActiveSchoolId(request);
+    return success(await getUsageSummary(schoolId));
+  });
+
   app.post('/usage/adjustments', usageAdjustGuard, async (request, reply) => {
     const schoolId = getActiveSchoolId(request);
     const body = usageAdjustmentSchema.parse(request.body);
@@ -512,7 +538,11 @@ export const billingRoutes = async (app: FastifyInstance) => {
   app.post('/webhooks/payments/:provider', async (request) => {
     const providerParam = (request.params as { provider: string }).provider.toUpperCase();
     if (!['MOCK', 'MANUAL'].includes(providerParam)) {
-      throw new AppError('PAYMENT_PROVIDER_UNSUPPORTED', 'Provider pembayaran tidak didukung.', 400);
+      throw new AppError(
+        'PAYMENT_PROVIDER_UNSUPPORTED',
+        'Provider pembayaran tidak didukung.',
+        400,
+      );
     }
     const body = paymentWebhookSchema.parse(request.body);
     const rawPayload = JSON.stringify(request.body ?? {});
@@ -546,8 +576,16 @@ export const billingRoutes = async (app: FastifyInstance) => {
       let updatedPayment = payment;
       let subscription = null;
       if (webhook.status === 'PAID' && payment.status !== 'PAID') {
-        subscription = await activateSubscription(payment.schoolId, plan, payment.id, null, tx as any);
-        updatedPayment = (await tx.paymentTransaction.findFirst({ where: { id: payment.id } })) as any;
+        subscription = await activateSubscription(
+          payment.schoolId,
+          plan,
+          payment.id,
+          null,
+          tx as any,
+        );
+        updatedPayment = (await tx.paymentTransaction.findFirst({
+          where: { id: payment.id },
+        })) as any;
         await createInternalNotification(
           {
             schoolId: payment.schoolId,

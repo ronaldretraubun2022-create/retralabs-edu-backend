@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.1 - 2026-07-19
+
+- Menambahkan `GET /api/v1/usage/summary` tenant-safe dari `activeSchoolId` token dengan ringkasan allocated, used, remaining, periodStart, dan periodEnd untuk AI dan storage.
+- Mempertahankan `GET /api/v1/usage` sebagai ledger append-only dan memakai helper usage yang sama agar ledger dan summary tidak drift.
+- Mengaktifkan kontrak refresh cookie HttpOnly: login mengirim `Set-Cookie`, refresh melakukan rotation dan memperbarui cookie, logout/logout-all menghapus cookie, dan active-school tidak mengubah refresh session.
+- Saat refresh cookie aktif, raw refresh token tidak dikirim pada JSON publik login/refresh.
+- Memastikan cookie development memakai `SameSite=Lax`, path `/api/v1/auth`, dan tanpa `Secure` untuk HTTP localhost; production `NODE_ENV=production` memaksa `Secure`.
+- Memperkuat test kontrak usage summary, refresh cookie, dan CORS credentials untuk localhost 5173/5174.
+- Menaikkan versi backend ke `0.6.1`.
+
 ## 0.6.0 - 2026-07-18
 
 - Menambahkan endpoint terautentikasi `GET /api/v1/bootstrap` untuk kebutuhan frontend: user aktif, active school, schools aktif, role, permissions, subscription/FREE fallback, feature flags, quota, unread notification count, dan backend version.

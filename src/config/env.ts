@@ -13,7 +13,13 @@ const envSchema = z.object({
   REFRESH_TOKEN_COOKIE_ENABLED: z.coerce.boolean().default(false),
   REFRESH_TOKEN_COOKIE_NAME: z.string().trim().min(1).default('retralabs_refresh_token'),
   REFRESH_TOKEN_COOKIE_SECURE: z.coerce.boolean().default(false),
-  REFRESH_TOKEN_COOKIE_SAME_SITE: z.enum(['Strict', 'Lax', 'None']).default('Lax'),
+  REFRESH_TOKEN_COOKIE_SAME_SITE: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .pipe(z.enum(['strict', 'lax', 'none']))
+    .default('lax'),
+  REFRESH_TOKEN_COOKIE_PATH: z.string().trim().startsWith('/').default('/api/v1/auth'),
   ACCESS_TOKEN_SECRET: z.string().default('dev-access-token-secret-change-before-production'),
   REFRESH_TOKEN_SECRET: z.string().default('dev-refresh-token-secret-change-before-production'),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce

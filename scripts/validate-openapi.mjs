@@ -32,6 +32,7 @@ const requiredFragments = [
   '/subscription:',
   '/payments:',
   '/usage:',
+  '/usage/summary:',
   '/notifications:',
   'ErrorResponse:',
   'PaginationMeta:',

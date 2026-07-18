@@ -1,6 +1,6 @@
 # RetraLabs Edu Backend
 
-Backend REST API untuk RetraLabs Edu. Phase 5 mencakup fondasi Phase 1-4 ditambah AI job, paket langganan, pembayaran mock, kuota AI, dan notifikasi internal berbasis tenant sekolah aktif.
+Backend REST API untuk RetraLabs Edu. Phase 6A menambahkan kontrak integrasi frontend di atas fondasi Phase 1-5: bootstrap data, response envelope stabil, auth/refresh contract, CORS development, readiness, pagination, request id, idempotency, dan dokumentasi OpenAPI.
 
 ## Stack
 
@@ -26,10 +26,15 @@ APP_NAME=RetraLabs Edu API
 API_PREFIX=/api/v1
 LOG_LEVEL=info
 CORS_ORIGINS=http://localhost:5173,http://localhost:5174
+CORS_CREDENTIALS=true
 ACCESS_TOKEN_SECRET=change-before-production-access-secret-min-32-chars
 REFRESH_TOKEN_SECRET=change-before-production-refresh-secret-min-32-chars
 ACCESS_TOKEN_TTL_SECONDS=900
 REFRESH_TOKEN_TTL_SECONDS=2592000
+REFRESH_TOKEN_COOKIE_ENABLED=false
+REFRESH_TOKEN_COOKIE_NAME=retralabs_refresh_token
+REFRESH_TOKEN_COOKIE_SECURE=false
+REFRESH_TOKEN_COOKIE_SAME_SITE=Lax
 PASSWORD_RESET_TTL_SECONDS=1800
 LOGIN_MAX_ATTEMPTS=5
 LOGIN_LOCKOUT_SECONDS=900
@@ -85,6 +90,7 @@ npm run start
 
 ```bash
 npm run lint
+npm run openapi:check
 npm run test
 npm run format
 ```
@@ -180,7 +186,8 @@ Berhasil:
 ```json
 {
   "success": true,
-  "data": {}
+  "data": {},
+  "meta": {}
 }
 ```
 
@@ -207,10 +214,84 @@ Error:
   "error": {
     "code": "VALIDATION_ERROR",
     "message": "Request tidak valid.",
-    "details": []
-  }
+    "details": {}
+  },
+  "requestId": "0190e7df-4f56-7c03-9f6c-8d2606fbd001"
 }
 ```
+
+Setiap response mengirim header `X-Request-Id`. Request boleh membawa `X-Request-Id` valid dari reverse proxy. Error code stabil untuk frontend dan tidak mengandalkan teks message.
+
+## Kontrak Frontend
+
+Base URL development:
+
+```text
+http://localhost:3000/api/v1
+```
+
+Frontend development origin yang didukung default:
+
+```text
+http://localhost:5173
+http://localhost:5174
+```
+
+`CORS_CREDENTIALS=true` memakai allowlist `CORS_ORIGINS`; wildcard origin tidak dipakai saat credentials aktif. Header request yang didukung: `Authorization`, `Content-Type`, `Idempotency-Key`, `If-Match`, `X-Request-Id`, dan `X-Payment-Signature`. Header response yang diekspos: `X-Request-Id`, `Content-Disposition`, dan `Content-Length`.
+
+Authentication:
+
+- Login: `POST /auth/login` mengembalikan `accessToken`, `refreshToken`, user aman, active school, dan membership aktif.
+- Bearer auth: kirim `Authorization: Bearer <accessToken>` untuk endpoint terautentikasi.
+- Refresh: `POST /auth/refresh` merotasi refresh token. Body `refreshToken` didukung; cookie refresh opsional dapat diaktifkan dengan `REFRESH_TOKEN_COOKIE_ENABLED=true`.
+- Logout: `POST /auth/logout` idempotent dan merevoke satu refresh token bila tersedia. `POST /auth/logout-all` merevoke semua sesi user.
+- Active school: `PATCH /auth/active-school` memilih membership aktif milik user dan mengembalikan access token baru dengan `activeSchoolId` baru.
+
+Error auth stabil:
+
+- `AUTHENTICATION_REQUIRED`
+- `INVALID_CREDENTIALS`
+- `ACCESS_TOKEN_EXPIRED`
+- `REFRESH_TOKEN_INVALID`
+- `SESSION_REVOKED`
+- `ACCOUNT_LOCKED`
+- `MEMBERSHIP_INACTIVE`
+- `ACTIVE_SCHOOL_REQUIRED`
+- `TENANT_ACCESS_DENIED`
+
+Bootstrap:
+
+- `GET /bootstrap` mengembalikan user aktif, active school, daftar school membership aktif, role, permissions, subscription aktif atau fallback `FREE`, feature flags, quota summary, unread notification count, dan `backendVersion`.
+- Endpoint ini memakai service subscription, feature gate, permission, quota, dan notification yang sudah ada. Tenant selalu dari `activeSchoolId` token.
+- Jika user belum punya active school, response tetap 200 dengan `activeSchool: null` dan `activeSchoolRequired: true` agar frontend bisa menampilkan school switcher.
+
+Pagination list:
+
+- Query standar: `page`, `limit`, `search`, `sortBy`, `sortOrder`.
+- `limit` dibatasi maksimum 100.
+- Meta standar: `page`, `limit`, `total`, `totalPages`.
+
+Optimistic locking:
+
+- Mutasi dokumen/status/approval/restore memakai `revision` terakhir. Stale revision menghasilkan `DOCUMENT_REVISION_CONFLICT` HTTP 409.
+- Header `If-Match` terdokumentasi untuk integrasi proxy/client, tetapi kontrak implementasi utama tetap `revision` di body.
+
+Idempotency:
+
+- Kirim `Idempotency-Key` untuk retry AI generation, subscription checkout, usage debit/adjustment, dan operasi create lain yang mendukung idempotency.
+- Retry dengan key dan payload sama mengembalikan resource/result konsisten. Key sama dengan payload berbeda menghasilkan `IDEMPOTENCY_CONFLICT`.
+
+Date, Decimal, dan data sensitif:
+
+- Tanggal dikirim ISO 8601.
+- Decimal price/amount dikirim konsisten sebagai nilai JSON yang dapat dikonsumsi frontend.
+- Response tidak mengembalikan `passwordHash`, `tokenHash`, provider secret, absolute storage path, API key, webhook secret, raw provider payload, stack trace, SQL, atau Prisma internal error.
+
+Upload dan download:
+
+- Attachment upload saat ini memakai JSON `contentBase64` dengan `originalName`, `mimeType`, dan optional `category`; MIME, extension, magic bytes, dan ukuran divalidasi server.
+- Download attachment/export mengirim `Content-Type`, `Content-Length` bila tersedia, `Content-Disposition` dengan filename tersanitasi, dan `X-Request-Id`.
+- Download tetap divalidasi tenant/permission, menolak export expired, dan menolak attachment yang sudah deleted.
 
 ## Endpoint
 
@@ -220,6 +301,13 @@ Prefix: `/api/v1`
 
 - `GET /health`
 - `GET /health/database`
+- `GET /ready`
+
+`GET /ready` memeriksa aplikasi, database, storage lokal, provider MOCK, dan versi aplikasi tanpa membocorkan connection string, path absolut, atau secret.
+
+### Bootstrap
+
+- `GET /bootstrap`
 
 ### Auth
 

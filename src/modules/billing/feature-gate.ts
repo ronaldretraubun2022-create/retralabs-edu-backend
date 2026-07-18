@@ -113,7 +113,7 @@ export const assertFeatureEnabled = async (
   delegate: Delegate = prisma,
 ) => {
   if (!(await hasFeature(schoolId, feature, delegate))) {
-    throw new AppError('FEATURE_NOT_AVAILABLE', `Fitur ${feature} tidak tersedia pada paket aktif.`, 402);
+    throw new AppError('FEATURE_NOT_AVAILABLE', `Fitur ${feature} tidak tersedia pada paket aktif.`, 403);
   }
 };
 
@@ -125,7 +125,7 @@ export const assertMaxUsers = async (schoolId: string, delegate: Delegate = pris
     where: { schoolId, status: 'ACTIVE', deletedAt: null },
   });
   if (activeUsers >= maxUsers) {
-    throw new AppError('PLAN_LIMIT_EXCEEDED', 'Batas user aktif paket sudah tercapai.', 402);
+    throw new AppError('PLAN_LIMIT_EXCEEDED', 'Batas user aktif paket sudah tercapai.', 409);
   }
 };
 
@@ -141,7 +141,7 @@ export const assertMaxSchools = async (
     where: { userId: ownerUserId, status: 'ACTIVE', deletedAt: null },
   });
   if (activeSchools >= maxSchools) {
-    throw new AppError('PLAN_LIMIT_EXCEEDED', 'Batas multi-school paket sudah tercapai.', 402);
+    throw new AppError('PLAN_LIMIT_EXCEEDED', 'Batas multi-school paket sudah tercapai.', 409);
   }
 };
 

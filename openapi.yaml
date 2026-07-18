@@ -1,14 +1,15 @@
 openapi: 3.1.0
 info:
   title: RetraLabs Edu Backend API
-  version: 0.5.0
-  description: Backend Phase 5 API untuk authentication, RBAC, tenant sekolah, kurikulum, approval, versioning, audit, export, AI, billing, kuota, pembayaran mock, dan notifikasi internal.
+  version: 0.6.0
+  description: Backend Phase 6A API untuk authentication, RBAC, tenant sekolah, kurikulum, approval, versioning, audit, export, AI, billing, kuota, notifikasi internal, dan dukungan integrasi frontend.
 servers:
   - url: http://localhost:3000/api/v1
 security:
-  - bearerAuth: []
+  - BearerAuth: []
 tags:
   - name: Health
+  - name: Bootstrap
   - name: Auth
   - name: Users
   - name: Schools
@@ -36,6 +37,27 @@ paths:
       responses:
         '200':
           description: Database health.
+  /ready:
+    get:
+      tags: [Health]
+      security: []
+      summary: Readiness aplikasi, database, storage lokal, provider AI, dan versi backend.
+      responses:
+        '200':
+          description: Backend ready.
+        '503':
+          description: Backend belum ready.
+  /bootstrap:
+    get:
+      tags: [Bootstrap]
+      summary: Data awal frontend dalam satu request berbasis activeSchoolId token.
+      responses:
+        '200':
+          description: User aktif, sekolah, role, permissions, subscription/FREE fallback, feature flags, quota, unread notification count, dan backend version.
+        '401':
+          description: AUTHENTICATION_REQUIRED atau ACCESS_TOKEN_EXPIRED.
+        '403':
+          description: MEMBERSHIP_INACTIVE atau TENANT_ACCESS_DENIED.
   /auth/login:
     post:
       tags: [Auth]
@@ -399,6 +421,170 @@ paths:
       responses:
         '200':
           description: Guru direstore.
+  /tenant/subjects:
+    get:
+      tags: [Tenant]
+      summary: Daftar mata pelajaran tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/SortBy'
+        - $ref: '#/components/parameters/SortOrder'
+      responses:
+        '200':
+          description: Daftar mata pelajaran.
+    post:
+      tags: [Tenant]
+      summary: Buat mata pelajaran di activeSchoolId.
+      responses:
+        '201':
+          description: Mata pelajaran dibuat.
+  /tenant/subjects/{id}:
+    get:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail mata pelajaran.
+    patch:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Mata pelajaran diupdate.
+    delete:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Mata pelajaran soft-deleted.
+  /tenant/classrooms:
+    get:
+      tags: [Tenant]
+      summary: Daftar kelas tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/SortBy'
+        - $ref: '#/components/parameters/SortOrder'
+      responses:
+        '200':
+          description: Daftar kelas.
+    post:
+      tags: [Tenant]
+      summary: Buat kelas di activeSchoolId.
+      responses:
+        '201':
+          description: Kelas dibuat.
+  /tenant/classrooms/{id}:
+    get:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail kelas.
+    patch:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Kelas diupdate.
+    delete:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Kelas soft-deleted.
+  /tenant/academic-years:
+    get:
+      tags: [Tenant]
+      summary: Daftar tahun ajaran tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/SortBy'
+        - $ref: '#/components/parameters/SortOrder'
+      responses:
+        '200':
+          description: Daftar tahun ajaran.
+    post:
+      tags: [Tenant]
+      summary: Buat tahun ajaran di activeSchoolId.
+      responses:
+        '201':
+          description: Tahun ajaran dibuat.
+  /tenant/academic-years/{id}:
+    get:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail tahun ajaran.
+    patch:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Tahun ajaran diupdate.
+    delete:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Tahun ajaran soft-deleted.
+  /tenant/semesters:
+    get:
+      tags: [Tenant]
+      summary: Daftar semester tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Search'
+        - $ref: '#/components/parameters/SortBy'
+        - $ref: '#/components/parameters/SortOrder'
+      responses:
+        '200':
+          description: Daftar semester.
+    post:
+      tags: [Tenant]
+      summary: Buat semester di activeSchoolId.
+      responses:
+        '201':
+          description: Semester dibuat.
+  /tenant/semesters/{id}:
+    get:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Detail semester.
+    patch:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Semester diupdate.
+    delete:
+      tags: [Tenant]
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Semester soft-deleted.
   /documents:
     get:
       tags: [Documents]
@@ -814,6 +1000,19 @@ paths:
       responses:
         '200':
           description: Binary file.
+          headers:
+            Content-Disposition:
+              description: Attachment filename tersanitasi.
+              schema:
+                type: string
+            Content-Length:
+              description: Ukuran file bila tersedia.
+              schema:
+                type: string
+            X-Request-Id:
+              description: Request id response.
+              schema:
+                type: string
   /attachments/{id}/restore:
     patch:
       tags: [Attachments]
@@ -872,6 +1071,19 @@ paths:
       responses:
         '200':
           description: Binary export.
+          headers:
+            Content-Disposition:
+              description: Export filename tersanitasi.
+              schema:
+                type: string
+            Content-Length:
+              description: Ukuran file bila tersedia.
+              schema:
+                type: string
+            X-Request-Id:
+              description: Request id response.
+              schema:
+                type: string
         '409':
           description: EXPORT_NOT_READY.
   /audit-logs:
@@ -1444,7 +1656,7 @@ paths:
           description: Notifikasi diarsipkan.
 components:
   securitySchemes:
-    bearerAuth:
+    BearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
@@ -1483,7 +1695,159 @@ components:
       in: query
       schema:
         type: string
+    SortBy:
+      name: sortBy
+      in: query
+      schema:
+        type: string
+    SortOrder:
+      name: sortOrder
+      in: query
+      schema:
+        type: string
+        enum: [asc, desc]
+        default: desc
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+      description: Key retry aman untuk AI generation, subscription checkout, usage debit/adjustment, dan operasi create lain yang mendukung idempotency.
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Header revision optimistik bila frontend memilih kontrak header; endpoint dokumen juga menerima `revision` di body.
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Request id dari reverse proxy/frontend. Backend mengembalikan nilai valid pada header response `X-Request-Id`.
   schemas:
+    SuccessEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success:
+          type: boolean
+          const: true
+        data:
+          type: object
+          additionalProperties: true
+        meta:
+          type: object
+          additionalProperties: true
+    ErrorResponse:
+      type: object
+      required: [success, error, requestId]
+      properties:
+        success:
+          type: boolean
+          const: false
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code:
+              type: string
+              enum:
+                - VALIDATION_ERROR
+                - INVALID_REQUEST
+                - AUTHENTICATION_REQUIRED
+                - INVALID_CREDENTIALS
+                - ACCESS_TOKEN_EXPIRED
+                - REFRESH_TOKEN_INVALID
+                - SESSION_REVOKED
+                - ACCOUNT_LOCKED
+                - MEMBERSHIP_INACTIVE
+                - ACTIVE_SCHOOL_REQUIRED
+                - TENANT_ACCESS_DENIED
+                - PERMISSION_DENIED
+                - FEATURE_NOT_AVAILABLE
+                - RESOURCE_NOT_FOUND
+                - DOCUMENT_REVISION_CONFLICT
+                - DUPLICATE_RESOURCE
+                - IDEMPOTENCY_CONFLICT
+                - PLAN_LIMIT_EXCEEDED
+                - FILE_TOO_LARGE
+                - FILE_TYPE_NOT_ALLOWED
+                - WORKFLOW_VALIDATION_FAILED
+                - RATE_LIMIT_EXCEEDED
+                - AI_QUOTA_EXCEEDED
+                - INTERNAL_SERVER_ERROR
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+        requestId:
+          type: string
+    PaginationMeta:
+      type: object
+      required: [page, limit, total, totalPages]
+      properties:
+        page:
+          type: integer
+          example: 1
+        limit:
+          type: integer
+          example: 20
+        total:
+          type: integer
+          example: 100
+        totalPages:
+          type: integer
+          example: 5
+    BootstrapResponse:
+      type: object
+      properties:
+        user:
+          type: object
+          additionalProperties: true
+        activeSchool:
+          type:
+            - object
+            - 'null'
+          additionalProperties: true
+        schools:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        role:
+          type:
+            - string
+            - 'null'
+        permissions:
+          type: array
+          items:
+            type: string
+        subscription:
+          type:
+            - object
+            - 'null'
+          additionalProperties: true
+        featureFlags:
+          type: object
+          additionalProperties:
+            type: boolean
+        quota:
+          type:
+            - object
+            - 'null'
+          additionalProperties: true
+        unreadNotificationCount:
+          type: integer
+        backendVersion:
+          type: string
+          example: 0.6.0
     SchoolRole:
       type: string
       enum:

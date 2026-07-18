@@ -21,12 +21,12 @@ export const loginSchema = z.object({
 });
 
 export const refreshSchema = z.object({
-  refreshToken: z.string().min(20),
+  refreshToken: z.string().min(20).optional(),
   activeSchoolId: z.string().uuid().optional(),
 });
 
 export const logoutSchema = z.object({
-  refreshToken: z.string().min(20),
+  refreshToken: z.string().min(20).optional(),
 });
 
 export const sessionIdParamSchema = z.object({

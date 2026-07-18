@@ -1,7 +1,7 @@
 import { createHmac, createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SchoolRole, SystemRole } from '@prisma/client';
 import { env } from '../../config/env.js';
-import { AppError, unauthorized } from '../../common/errors/app-error.js';
+import { AppError } from '../../common/errors/app-error.js';
 
 type TokenKind = 'access' | 'refresh';
 
@@ -43,7 +43,9 @@ const createToken = (payload: Record<string, unknown>, kind: TokenKind) => {
 
 const verifyToken = <T extends { typ: TokenKind; exp: number }>(token: string, kind: TokenKind) => {
   const [header, body, signature] = token.split('.');
-  if (!header || !body || !signature) throw unauthorized('Token tidak valid.');
+  const invalidCode = kind === 'access' ? 'AUTHENTICATION_REQUIRED' : 'REFRESH_TOKEN_INVALID';
+  if (!header || !body || !signature)
+    throw new AppError(invalidCode, 'Token tidak valid.', 401);
 
   const signed = `${header}.${body}`;
   const expected = sign(signed, secretFor(kind));
@@ -54,18 +56,23 @@ const verifyToken = <T extends { typ: TokenKind; exp: number }>(token: string, k
     expectedBuffer.length !== signatureBuffer.length ||
     !timingSafeEqual(expectedBuffer, signatureBuffer)
   ) {
-    throw unauthorized('Token tidak valid.');
+    throw new AppError(invalidCode, 'Token tidak valid.', 401);
   }
 
   try {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T;
-    if (payload.typ !== kind) throw unauthorized('Tipe token tidak valid.');
-    if (payload.exp <= Math.floor(Date.now() / 1000))
-      throw unauthorized('Token sudah kedaluwarsa.');
+    if (payload.typ !== kind) throw new AppError(invalidCode, 'Tipe token tidak valid.', 401);
+    if (payload.exp <= Math.floor(Date.now() / 1000)) {
+      throw new AppError(
+        kind === 'access' ? 'ACCESS_TOKEN_EXPIRED' : 'REFRESH_TOKEN_INVALID',
+        'Token sudah kedaluwarsa.',
+        401,
+      );
+    }
     return payload;
   } catch (error) {
     if (error instanceof AppError) throw error;
-    throw unauthorized('Token tidak valid.');
+    throw new AppError(invalidCode, 'Token tidak valid.', 401);
   }
 };
 

@@ -5,7 +5,7 @@ import { env } from '../config/env.js';
 import { AppError } from '../common/errors/app-error.js';
 
 export const registerErrorHandler = (app: FastifyInstance) => {
-  app.setErrorHandler((error, _request, reply) => {
+  app.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
       return reply.status(400).send({
         success: false,
@@ -14,6 +14,7 @@ export const registerErrorHandler = (app: FastifyInstance) => {
           message: 'Request tidak valid.',
           details: error.issues,
         },
+        requestId: request.id,
       });
     }
 
@@ -25,6 +26,7 @@ export const registerErrorHandler = (app: FastifyInstance) => {
           message: error.message,
           details: error.details,
         },
+        requestId: request.id,
       });
     }
 
@@ -36,6 +38,7 @@ export const registerErrorHandler = (app: FastifyInstance) => {
           message: 'Ukuran request melebihi batas.',
           details: [],
         },
+        requestId: request.id,
       });
     }
 
@@ -44,10 +47,11 @@ export const registerErrorHandler = (app: FastifyInstance) => {
         return reply.status(409).send({
           success: false,
           error: {
-            code: 'CONFLICT',
+            code: 'DUPLICATE_RESOURCE',
             message: 'Data unik sudah digunakan.',
-            details: [error.meta],
+            details: {},
           },
+          requestId: request.id,
         });
       }
       if (error.code === 'P2003') {
@@ -56,8 +60,9 @@ export const registerErrorHandler = (app: FastifyInstance) => {
           error: {
             code: 'FOREIGN_KEY_ERROR',
             message: 'Relasi data tidak valid.',
-            details: [error.meta],
+            details: {},
           },
+          requestId: request.id,
         });
       }
     }
@@ -67,21 +72,23 @@ export const registerErrorHandler = (app: FastifyInstance) => {
     return reply.status(500).send({
       success: false,
       error: {
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'Terjadi kesalahan pada server.',
-        details: env.NODE_ENV === 'production' ? [] : [message],
-      },
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Terjadi kesalahan pada server.',
+          details: env.NODE_ENV === 'production' ? {} : { message },
+        },
+        requestId: request.id,
+      });
     });
-  });
 
-  app.setNotFoundHandler((_request, reply) =>
+  app.setNotFoundHandler((request, reply) =>
     reply.status(404).send({
       success: false,
       error: {
-        code: 'NOT_FOUND',
+        code: 'RESOURCE_NOT_FOUND',
         message: 'Endpoint tidak ditemukan.',
-        details: [],
+        details: {},
       },
+      requestId: request.id,
     }),
   );
 };

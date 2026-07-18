@@ -53,7 +53,7 @@ export const assertAiUnitsAvailable = async (
   const used = await getUsageUsed(schoolId, 'AI', undefined, delegate);
   const limit = Number(effective.plan.aiUnits ?? 0);
   if (limit < used + units) {
-    throw new AppError('QUOTA_EXHAUSTED', 'Kuota AI units tenant aktif tidak mencukupi.', 402);
+    throw new AppError('AI_QUOTA_EXCEEDED', 'Kuota AI units tenant aktif tidak mencukupi.', 429);
   }
   return { effective, used, remaining: Math.max(limit - used, 0), limit };
 };
@@ -68,7 +68,7 @@ export const assertStorageAvailable = async (
   const used = await getUsageUsed(schoolId, 'STORAGE', undefined, delegate);
   const limit = Number(effective.plan.storageBytes ?? 0);
   if (limit && limit < used + sizeBytes) {
-    throw new AppError('PLAN_LIMIT_EXCEEDED', 'Kuota storage tenant aktif tidak mencukupi.', 402);
+    throw new AppError('PLAN_LIMIT_EXCEEDED', 'Kuota storage tenant aktif tidak mencukupi.', 409);
   }
 };
 

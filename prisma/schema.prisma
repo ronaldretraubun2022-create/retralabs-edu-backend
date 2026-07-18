@@ -589,11 +589,12 @@ model CurriculumDocument {
   aiGenerationJobs  AiGenerationJob[]
 
   @@unique([schoolId, code])
-  @@unique([schoolId, documentType, subjectId, phase, sequenceNumber])
+  @@unique([schoolId, documentType, subjectId, phase, sequenceNumber], map: "curriculum_documents_school_doc_type_subject_phase_seq_key")
   @@index([schoolId, documentType, status, deletedAt])
   @@index([schoolId, teacherId])
   @@index([schoolId, subjectId, phase])
   @@index([schoolId, classroomId])
+  @@index([schoolId, academicYearId], map: "curriculum_documents_schoolId_academicYearId_idx")
   @@index([schoolId, academicYearId, semesterId])
   @@index([schoolId, educationLevel])
   @@map("curriculum_documents")
@@ -832,7 +833,7 @@ model DocumentRelation {
   sourceDocument CurriculumDocument @relation("DocumentRelationSource", fields: [sourceDocumentId], references: [id], onDelete: Cascade)
   targetDocument CurriculumDocument @relation("DocumentRelationTarget", fields: [targetDocumentId], references: [id], onDelete: Cascade)
 
-  @@unique([sourceDocumentId, targetDocumentId, relationType])
+  @@unique([sourceDocumentId, targetDocumentId, relationType], map: "document_relations_source_target_type_key")
   @@index([sourceDocumentId, sequence])
   @@index([targetDocumentId, relationType])
   @@map("document_relations")
@@ -929,6 +930,7 @@ model PaymentTransaction {
   invoiceNumber     String          @unique
   externalReference String?
   checkoutUrl       String?
+  idempotencyKey    String?
   expiresAt         DateTime?
   paidAt            DateTime?
   failedAt          DateTime?
@@ -946,6 +948,7 @@ model PaymentTransaction {
   @@index([subscriptionId])
   @@index([planId])
   @@index([externalReference])
+  @@index([schoolId, idempotencyKey])
   @@map("payment_transactions")
 }
 

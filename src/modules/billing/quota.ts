@@ -90,7 +90,7 @@ export const assertQuotaAvailable = async (
   }
   const quota = (snapshot.quotas as any)[usageType];
   if (!quota || quota.remaining < amount) {
-    throw new AppError('QUOTA_EXHAUSTED', 'Kuota AI tenant aktif tidak mencukupi.', 402);
+    throw new AppError('AI_QUOTA_EXCEEDED', 'Kuota AI tenant aktif tidak mencukupi.', 429);
   }
   return { ...snapshot, quota };
 };

@@ -281,6 +281,18 @@ export const billingRoutes = async (app: FastifyInstance) => {
     const schoolId = getActiveSchoolId(request);
     await ensureSchool(schoolId);
     const body = checkoutSubscriptionSchema.parse(request.body);
+    const idempotencyKey = request.headers['idempotency-key']?.toString();
+    if (idempotencyKey) {
+      const existing = await prisma.paymentTransaction.findFirst({
+        where: { schoolId, idempotencyKey },
+      });
+      if (existing) {
+        if (existing.planId !== body.planId) {
+          throw new AppError('IDEMPOTENCY_CONFLICT', 'Idempotency-Key sudah dipakai untuk request berbeda.', 409);
+        }
+        return reply.status(200).send(success(existing));
+      }
+    }
     const plan = await prisma.subscriptionPlan.findFirst({
       where: { id: body.planId, isActive: true, deletedAt: null },
     });
@@ -309,6 +321,7 @@ export const billingRoutes = async (app: FastifyInstance) => {
           invoiceNumber: invoice,
           externalReference: checkout.externalReference,
           checkoutUrl: checkout.checkoutUrl,
+          idempotencyKey: idempotencyKey ?? null,
           expiresAt: checkout.expiresAt,
           paidAt: amount === 0 ? new Date() : null,
           metadata: { planCode: plan.code },

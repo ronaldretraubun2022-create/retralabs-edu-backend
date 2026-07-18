@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { SchoolRole, SystemRole } from '@prisma/client';
 import { RecordStatus, UserStatus } from '@prisma/client';
-import { forbidden, unauthorized } from '../../common/errors/app-error.js';
+import { AppError, forbidden, unauthorized } from '../../common/errors/app-error.js';
 import { prisma } from '../../database/prisma.js';
 import { verifyAccessToken } from './tokens.js';
 
@@ -49,7 +49,17 @@ export const authenticate = async (request: FastifyRequest, _reply: FastifyReply
       },
     });
     if (!membership && user.systemRole !== 'SUPER_ADMIN') {
-      throw forbidden('User tidak memiliki akses ke sekolah aktif.');
+      const inactiveMembership = await prisma.schoolMembership.findFirst({
+        where: {
+          userId: user.id,
+          schoolId: payload.activeSchoolId,
+          school: { deletedAt: null },
+        },
+      });
+      if (inactiveMembership) {
+        throw new AppError('MEMBERSHIP_INACTIVE', 'Membership sekolah aktif tidak aktif.', 403);
+      }
+      throw new AppError('TENANT_ACCESS_DENIED', 'User tidak memiliki akses ke sekolah aktif.', 403);
     }
     schoolRole = membership?.role ?? payload.schoolRole;
   }
@@ -76,7 +86,8 @@ export const requireSystemRole = (roles: SystemRole[]) => ({
 export const requireTenantRole = (roles: SchoolRole[]) => ({
   preHandler: async (request: FastifyRequest, reply: FastifyReply) => {
     await authenticate(request, reply);
-    if (!request.auth?.activeSchoolId) throw forbidden('Sekolah aktif wajib dipilih.');
+    if (!request.auth?.activeSchoolId)
+      throw new AppError('ACTIVE_SCHOOL_REQUIRED', 'Sekolah aktif wajib dipilih.', 403);
     if (request.auth.systemRole === 'SUPER_ADMIN') return;
     if (!request.auth.schoolRole || !roles.includes(request.auth.schoolRole)) throw forbidden();
   },
@@ -89,13 +100,14 @@ export const requireSchoolPathRole = (roles: SchoolRole[]) => ({
 
     const params = request.params as { schoolId?: string };
     if (!params.schoolId || request.auth?.activeSchoolId !== params.schoolId) {
-      throw forbidden('Path sekolah tidak sesuai dengan sekolah aktif.');
+      throw new AppError('TENANT_ACCESS_DENIED', 'Path sekolah tidak sesuai dengan sekolah aktif.', 403);
     }
     if (!request.auth.schoolRole || !roles.includes(request.auth.schoolRole)) throw forbidden();
   },
 });
 
 export const getActiveSchoolId = (request: FastifyRequest) => {
-  if (!request.auth?.activeSchoolId) throw forbidden('Sekolah aktif wajib dipilih.');
+  if (!request.auth?.activeSchoolId)
+    throw new AppError('ACTIVE_SCHOOL_REQUIRED', 'Sekolah aktif wajib dipilih.', 403);
   return request.auth.activeSchoolId;
 };

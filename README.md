@@ -1,6 +1,6 @@
 # RetraLabs Edu Backend
 
-Backend REST API untuk RetraLabs Edu. Phase 3 mencakup fondasi Phase 1/2 ditambah API Kurikulum dan Perangkat Ajar berbasis tenant sekolah aktif.
+Backend REST API untuk RetraLabs Edu. Phase 4 mencakup fondasi Phase 1/2/3 ditambah approval lanjutan, versioning dokumen, file metadata, audit log, dan export dokumen berbasis tenant sekolah aktif.
 
 ## Stack
 
@@ -33,6 +33,10 @@ REFRESH_TOKEN_TTL_SECONDS=2592000
 PASSWORD_RESET_TTL_SECONDS=1800
 LOGIN_MAX_ATTEMPTS=5
 LOGIN_LOCKOUT_SECONDS=900
+FILE_STORAGE_PROVIDER=local
+FILE_STORAGE_PATH=./storage
+FILE_MAX_SIZE_MB=10
+FILE_ALLOWED_MIME_TYPES=application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/jpeg,image/png
 SEED_OWNER_EMAIL=owner@example.test
 SEED_OWNER_PASSWORD=change-before-production-owner-password
 SEED_ADMIN_PASSWORD=change-before-production-admin-password
@@ -121,6 +125,14 @@ prisma/
 - `CurriculumDocument`: dokumen kurikulum dan perangkat ajar CP sampai Asesmen per tenant sekolah.
 - `DocumentRelation`: relasi sumber/turunan dokumen berbasis UUID internal.
 - `DocumentStatusHistory`: histori perubahan status review dan approval dokumen.
+- `DocumentApprovalRequest`: approval request lanjutan per dokumen.
+- `DocumentApprovalDecisionRecord`: histori keputusan approve atau request revision.
+- `DocumentVersion`: snapshot versi dokumen.
+- `DocumentComment`: komentar review dan balasan dengan soft delete.
+- `FileAttachment`: metadata lampiran file tenant-safe. Binary disimpan di storage lokal, bukan PostgreSQL.
+- `ExportJob`: job export dokumen `JSON`, `DOCX`, dan `PDF` dengan file hasil sebagai attachment.
+- `DocumentFile` dan `DocumentExport`: tabel kompatibilitas metadata/export draft awal Phase 4.
+- `AuditLog`: audit trail aksi penting tenant.
 - `User`: akun login internal.
 - `SchoolMembership`: role user per sekolah.
 - `RefreshSession`: sesi refresh token yang disimpan sebagai hash.
@@ -233,12 +245,21 @@ Role assignment:
 Permission dokumen:
 
 - `documents.read`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`
-- `documents.create`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
-- `documents.update`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
-- `documents.delete`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
+- `documents.create`: `OWNER`, `SCHOOL_ADMIN`, `TEACHER`, `OPERATOR`
+- `documents.update`: `OWNER`, `SCHOOL_ADMIN`, `TEACHER`, `OPERATOR`
+- `documents.delete`: `OWNER`, `SCHOOL_ADMIN`, `TEACHER`, `OPERATOR`
 - `documents.review`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `SUPERVISOR`
 - `documents.approve`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`
 - `documents.archive`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`
+- `documents.version.read`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`
+- `documents.version.restore`: `OWNER`, `SCHOOL_ADMIN`, `TEACHER`, `OPERATOR`
+- `documents.comment.create`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`
+- `documents.comment.resolve`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `SUPERVISOR`
+- `attachments.read`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`
+- `attachments.upload`: `OWNER`, `SCHOOL_ADMIN`, `TEACHER`, `OPERATOR`
+- `attachments.delete`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
+- `exports.create/read/delete`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`
+- `audit.read`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `SUPERVISOR`
 
 ### Tenant Sekolah
 
@@ -277,7 +298,38 @@ Endpoint dokumen selalu memakai `activeSchoolId` dari token. `schoolId` dari bod
 - `POST /documents/:id/submit-review`
 - `POST /documents/:id/request-revision`
 - `POST /documents/:id/approve`
+- `POST /documents/:id/approval-requests`
+- `GET /documents/:id/approval-requests`
+- `GET /approval-requests`
+- `GET /approval-requests/:id`
+- `POST /approval-requests/:id/approve`
+- `POST /approval-requests/:id/request-revision`
+- `POST /approval-requests/:id/cancel`
 - `POST /documents/:id/archive`
+- `POST /documents/:id/versions`
+- `GET /documents/:id/versions`
+- `GET /documents/:id/versions/:versionId`
+- `GET /documents/:id/versions/compare?fromVersionId=&toVersionId=`
+- `POST /documents/:id/versions/:versionId/restore`
+- `POST /documents/:id/comments`
+- `GET /documents/:id/comments`
+- `PATCH /documents/:id/comments/:commentId`
+- `DELETE /documents/:id/comments/:commentId`
+- `POST /documents/:id/comments/:commentId/resolve`
+- `POST /documents/:id/comments/:commentId/reopen`
+- `POST /documents/:id/attachments`
+- `GET /documents/:id/attachments`
+- `GET /attachments/:id`
+- `GET /attachments/:id/download`
+- `DELETE /attachments/:id`
+- `PATCH /attachments/:id/restore`
+- `POST /documents/:id/exports`
+- `GET /documents/:id/exports`
+- `GET /exports/:id`
+- `GET /exports/:id/download`
+- `DELETE /exports/:id`
+- `GET /audit-logs`
+- `GET /audit-logs/:id`
 - `GET /documents/:id/sources`
 - `GET /documents/:id/children`
 - `POST /documents/:id/relations`
@@ -287,6 +339,55 @@ Endpoint dokumen selalu memakai `activeSchoolId` dari token. `schoolId` dari bod
 Tipe dokumen: `CP`, `ACP`, `TP`, `ATP`, `PROTA`, `PROSEM`, `RPP`, `MODUL`, `KKTP`, `ASESMEN`, `JURNAL_MENGAJAR`, `DAFTAR_HADIR`, `REMEDIAL`, `PENGAYAAN`, `ANALISIS_MINGGU_EFEKTIF`, `JADWAL_MENGAJAR`, `CATATAN_PERKEMBANGAN`.
 
 Status: `DRAFT`, `REVIEW`, `REVISION`, `APPROVED`, `ARCHIVED`.
+
+Approval lanjutan:
+
+- `POST /documents/:id/approval-requests` membuat approval request aktif dan mengirim dokumen ke `REVIEW` bila belum review.
+- Body wajib berisi `assignedToId` milik user dengan membership aktif dan permission approve, serta `revision` dokumen terakhir.
+- `APPROVE` hanya untuk `OWNER`, `SCHOOL_ADMIN`, dan `PRINCIPAL`.
+- `SUPERVISOR` dapat review, comment, request revision, dan membaca audit tenant.
+- Satu dokumen hanya boleh punya satu approval request `PENDING`.
+- Satu request aktif diproteksi transaksi, advisory lock, dan partial unique index database.
+- Approve dan request revision wajib membawa `revision`; stale revision menghasilkan `DOCUMENT_REVISION_CONFLICT` tanpa audit/history palsu.
+- Setiap approval request, decision, version, comment, attachment, dan export menulis audit log tenant.
+
+Versioning:
+
+- `POST /documents/:id/versions` membuat snapshot eksplisit.
+- `POST /documents/:id/versions/:versionId/restore` membuat snapshot sebelum restore, lalu mengembalikan title dan content dari versi target.
+- `PATCH /documents/:id` wajib membawa `revision`; revision lama menghasilkan `DOCUMENT_REVISION_CONFLICT` HTTP 409.
+- `submit-review`, `request-revision`, `approve`, `archive`, restore dokumen, restore versi, dan approval decision juga wajib membawa `revision`.
+- `APPROVED` dan `ARCHIVED` tidak dapat diedit langsung; revisi harus melalui alur revision yang valid.
+
+Attachment dan export:
+
+- Attachment menerima `contentBase64`, memvalidasi MIME/ukuran, menyimpan binary ke `FILE_STORAGE_PATH`, menghitung SHA-256 checksum, dan tidak mengembalikan absolute path server.
+- MIME upload default: PDF, DOCX, DOC, JPEG, PNG. Ukuran default: `FILE_MAX_SIZE_MB=10`.
+- Validasi upload memakai extension, MIME header, dan signature/magic bytes untuk PDF, JPEG, PNG, dan DOCX. MIME palsu ditolak.
+- Delete attachment/export memindahkan file ke quarantine di storage lokal, bukan menghapus fisik langsung. Restore attachment mengembalikan file dari quarantine sebelum metadata aktif lagi.
+- Permanent purge file quarantine/export kedaluwarsa dilakukan job operasional terpisah setelah masa retensi, misalnya menghapus `FILE_STORAGE_PATH/.trash/*` yang lebih tua dari kebijakan retensi.
+- Export tersedia dalam format `JSON`, `DOCX`, dan `PDF`; hasil export disimpan melalui storage abstraction sebagai attachment kategori `EXPORT`.
+- Export berjalan sinkron dengan lifecycle `QUEUED -> PROCESSING -> COMPLETED/FAILED`; `fileAttachmentId` hanya diisi pada `COMPLETED`.
+- File export kedaluwarsa dibersihkan dengan menandai `ExportJob` sebagai `EXPIRED`, soft delete metadata attachment, lalu memindahkan file ke quarantine pada `storageKey` yang tervalidasi.
+- Download sebelum `COMPLETED` atau setelah `expiresAt` ditolak dengan `EXPORT_NOT_READY`.
+- JSON dapat diparse, DOCX adalah ZIP/Office Open XML, dan PDF memiliki header/struktur PDF minimal.
+- Audit log bersifat append-only; tidak ada endpoint update atau delete audit.
+- Metadata audit disanitasi recursive dari password, token, secret, authorization, cookie, hash, reset token, refresh token, binary, dan payload file.
+
+Error code Phase 4:
+
+- `DOCUMENT_REVISION_CONFLICT`
+- `APPROVAL_REQUEST_ALREADY_ACTIVE`
+- `APPROVAL_PERMISSION_DENIED`
+- `INVALID_APPROVAL_TRANSITION`
+- `FILE_TOO_LARGE`
+- `FILE_TYPE_NOT_ALLOWED`
+- `FILE_NOT_FOUND`
+- `FILE_STORAGE_ERROR`
+- `EXPORT_NOT_READY`
+- `EXPORT_FAILED`
+- `VERSION_NOT_FOUND`
+- `COMMENT_NOT_FOUND`
 
 Workflow utama:
 
@@ -413,7 +514,11 @@ Endpoint list mendukung:
 - `subjectId`
 - `classroomId`
 - `teacherId`
+- `action`
+- `entityType`
+- `entityId`
+- `actorId`
 
-## Batasan Phase 3
+## Batasan Phase 4
 
-Belum mencakup AI Assistant, pembayaran, upload file, export dokumen, integrasi frontend, email, notifikasi, dan deployment production.
+Belum mencakup AI Assistant, pembayaran, binary upload streaming, integrasi frontend, email, notifikasi eksternal, dan deployment production.

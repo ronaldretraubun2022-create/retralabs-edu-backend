@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertValidGradePhase, getPhaseForGrade } from '../common/constants/education.js';
 import { hashPassword } from '../modules/auth/password.js';
@@ -11,6 +13,7 @@ process.env.API_PREFIX = '/api/v1';
 process.env.LOG_LEVEL = 'silent';
 process.env.CORS_ORIGINS = 'http://localhost:5173';
 process.env.LOGIN_MAX_ATTEMPTS = '3';
+process.env.FILE_STORAGE_PATH = join(tmpdir(), 'retralabs-edu-test-storage');
 
 type Row = Record<string, any>;
 
@@ -24,6 +27,15 @@ const db: Record<string, Row[]> = {
   curriculumDocument: [],
   documentRelation: [],
   documentStatusHistory: [],
+  documentVersion: [],
+  documentFile: [],
+  fileAttachment: [],
+  documentExport: [],
+  exportJob: [],
+  documentComment: [],
+  documentApprovalRequest: [],
+  documentApprovalDecisionRecord: [],
+  auditLog: [],
   user: [],
   schoolMembership: [],
   refreshSession: [],
@@ -38,6 +50,8 @@ const matches = (row: Row, where: Row = {}): boolean =>
     if (value && typeof value === 'object' && 'not' in value) return row[key] !== value.not;
     if (value && typeof value === 'object' && 'in' in value) return value.in.includes(row[key]);
     if (value && typeof value === 'object' && 'gt' in value) return row[key] > value.gt;
+    if (value && typeof value === 'object' && 'gte' in value) return row[key] >= value.gte;
+    if (value && typeof value === 'object' && 'lte' in value) return row[key] <= value.lte;
     if (value && typeof value === 'object' && 'contains' in value) {
       return String(row[key] || '')
         .toLowerCase()
@@ -50,6 +64,10 @@ const matches = (row: Row, where: Row = {}): boolean =>
     if (key === 'user' && value && typeof value === 'object') {
       const user = db.user.find((item) => item.id === row.userId);
       return !!user && matches(user, value);
+    }
+    if (key === 'document' && value && typeof value === 'object') {
+      const document = db.curriculumDocument.find((item) => item.id === row.documentId);
+      return !!document && matches(document, value);
     }
     if (value && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date)) {
       return matches(row[key] || {}, value);
@@ -95,6 +113,27 @@ const applyInclude = (name: keyof typeof db, row: Row, include?: Row) => {
   if (name === 'passwordResetToken' && include.user) {
     return { ...row, user: db.user.find((item) => item.id === row.userId) };
   }
+  if (name === 'curriculumDocument') {
+    return {
+      ...row,
+      ...(include.school ? { school: db.school.find((item) => item.id === row.schoolId) } : {}),
+      ...(include.academicYear
+        ? { academicYear: db.academicYear.find((item) => item.id === row.academicYearId) }
+        : {}),
+      ...(include.semester ? { semester: db.semester.find((item) => item.id === row.semesterId) } : {}),
+      ...(include.teacher ? { teacher: db.teacher.find((item) => item.id === row.teacherId) } : {}),
+      ...(include.subject ? { subject: db.subject.find((item) => item.id === row.subjectId) } : {}),
+      ...(include.classroom
+        ? { classroom: db.classroom.find((item) => item.id === row.classroomId) }
+        : {}),
+    };
+  }
+  if (name === 'exportJob' && include.fileAttachment) {
+    return {
+      ...row,
+      fileAttachment: db.fileAttachment.find((item) => item.id === row.fileAttachmentId) ?? null,
+    };
+  }
   return row;
 };
 
@@ -102,6 +141,11 @@ const nullableDefaults = (name: keyof typeof db) => {
   if (name === 'refreshSession') return { revokedAt: null, reuseDetectedAt: null };
   if (name === 'passwordResetToken') return { usedAt: null };
   if (name === 'schoolMembership') return { status: 'ACTIVE' };
+  if (name === 'curriculumDocument') return { revision: 1 };
+  if (name === 'documentApprovalRequest') return { status: 'PENDING', resolvedAt: null, decidedAt: null };
+  if (name === 'documentExport') return { status: 'COMPLETED' };
+  if (name === 'exportJob') return { status: 'QUEUED' };
+  if (name === 'documentComment') return { isResolved: false, resolvedAt: null };
   return {};
 };
 
@@ -162,6 +206,15 @@ const mockPrisma = {
   curriculumDocument: createDelegate('curriculumDocument'),
   documentRelation: createDelegate('documentRelation'),
   documentStatusHistory: createDelegate('documentStatusHistory'),
+  documentVersion: createDelegate('documentVersion'),
+  documentFile: createDelegate('documentFile'),
+  fileAttachment: createDelegate('fileAttachment'),
+  documentExport: createDelegate('documentExport'),
+  exportJob: createDelegate('exportJob'),
+  documentComment: createDelegate('documentComment'),
+  documentApprovalRequest: createDelegate('documentApprovalRequest'),
+  documentApprovalDecisionRecord: createDelegate('documentApprovalDecisionRecord'),
+  auditLog: createDelegate('auditLog'),
   user: createDelegate('user'),
   schoolMembership: createDelegate('schoolMembership'),
   refreshSession: createDelegate('refreshSession'),
@@ -1509,27 +1562,31 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       method: 'POST',
       url: `/api/v1/documents/${workflow.tp.id}/submit-review`,
       headers: operatorHeaders,
+      payload: { revision: workflow.tp.revision },
     });
     const operatorApprove = await app.inject({
       method: 'POST',
       url: `/api/v1/documents/${workflow.tp.id}/approve`,
       headers: operatorHeaders,
+      payload: { revision: workflow.tp.revision + 1 },
     });
     const revision = await app.inject({
       method: 'POST',
       url: `/api/v1/documents/${workflow.tp.id}/request-revision`,
       headers: principalHeaders,
-      payload: { reason: 'Perbaiki tujuan.' },
+      payload: { reason: 'Perbaiki tujuan.', revision: workflow.tp.revision + 1 },
     });
     await app.inject({
       method: 'POST',
       url: `/api/v1/documents/${workflow.tp.id}/submit-review`,
       headers: operatorHeaders,
+      payload: { revision: workflow.tp.revision + 2 },
     });
     const approved = await app.inject({
       method: 'POST',
       url: `/api/v1/documents/${workflow.tp.id}/approve`,
       headers: principalHeaders,
+      payload: { revision: workflow.tp.revision + 3 },
     });
     const readOnly = await app.inject({
       method: 'PATCH',
@@ -1560,6 +1617,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
       method: 'PATCH',
       url: `/api/v1/documents/${draft.id}/restore`,
       headers: operatorHeaders,
+      payload: { revision: draft.revision },
     });
 
     expect(submit.json().data.status).toBe('REVIEW');
@@ -1625,4 +1683,622 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(conflictSchedule.statusCode).toBe(409);
     await app.close();
   });
+
+  it('menjalankan approval request lanjutan, decision, dan audit approval', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'OPERATOR', 'operator.phase4@example.test');
+    createTenantUser(base.activeSchool.id, 'SUPERVISOR', 'supervisor.phase4@example.test');
+    const principalUser = createTenantUser(
+      base.activeSchool.id,
+      'PRINCIPAL',
+      'principal.phase4@example.test',
+    );
+    const operatorHeaders = authHeader(
+      await loginToken(app, 'operator.phase4@example.test', base.activeSchool.id),
+    );
+    const supervisorHeaders = authHeader(
+      await loginToken(app, 'supervisor.phase4@example.test', base.activeSchool.id),
+    );
+    const principalHeaders = authHeader(
+      await loginToken(app, 'principal.phase4@example.test', base.activeSchool.id),
+    );
+    const document = await createDocument(app, operatorHeaders, base, {
+      documentType: 'CP',
+      title: 'CP Approval Phase 4',
+    });
+
+    const requested = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/approval-requests`,
+      headers: operatorHeaders,
+      payload: { assignedToId: principalUser.id, message: 'Mohon approval.', revision: document.revision },
+    });
+    const approvalId = requested.json().data.id;
+    const supervisorApprove = await app.inject({
+      method: 'POST',
+      url: `/api/v1/approval-requests/${approvalId}/approve`,
+      headers: supervisorHeaders,
+      payload: { decisionNote: 'Tidak boleh approve.', revision: document.revision + 1 },
+    });
+    const revision = await app.inject({
+      method: 'POST',
+      url: `/api/v1/approval-requests/${approvalId}/request-revision`,
+      headers: supervisorHeaders,
+      payload: { decisionNote: 'Perlu revisi.', revision: document.revision + 1 },
+    });
+    const secondRequest = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/approval-requests`,
+      headers: operatorHeaders,
+      payload: { assignedToId: principalUser.id, message: 'Revisi selesai.', revision: document.revision + 2 },
+    });
+    const approved = await app.inject({
+      method: 'POST',
+      url: `/api/v1/approval-requests/${secondRequest.json().data.id}/approve`,
+      headers: principalHeaders,
+      payload: { decisionNote: 'Disetujui.', revision: document.revision + 3 },
+    });
+    const audit = await app.inject({
+      method: 'GET',
+      url: '/api/v1/audit-logs?action=APPROVE',
+      headers: principalHeaders,
+    });
+
+    expect(requested.statusCode).toBe(201);
+    expect(db.curriculumDocument.find((item) => item.id === document.id)?.status).toBe('APPROVED');
+    expect(supervisorApprove.statusCode).toBe(403);
+    expect(revision.statusCode).toBe(201);
+    expect(revision.json().data.status).toBe('REVISION_REQUESTED');
+    expect(approved.statusCode).toBe(201);
+    expect(audit.json().meta.total).toBe(1);
+    await app.close();
+  });
+
+  it('mendukung versioning, file metadata, export, audit log, dan isolasi tenant export', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase4@example.test');
+    createTenantUser(base.otherSchool.id, 'SCHOOL_ADMIN', 'other.phase4@example.test');
+    const headers = authHeader(
+      await loginToken(app, 'admin.phase4@example.test', base.activeSchool.id),
+    );
+    const otherHeaders = authHeader(
+      await loginToken(app, 'other.phase4@example.test', base.otherSchool.id),
+    );
+    const document = await createDocument(app, headers, base, {
+      documentType: 'CP',
+      title: 'CP Version Phase 4',
+      content: { body: 'Versi awal' },
+    });
+
+    const version = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/versions`,
+      headers,
+      payload: { changeSummary: 'Baseline.' },
+    });
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/documents/${document.id}`,
+      headers,
+      payload: { revision: document.revision, title: 'CP Diubah', content: { body: 'Versi berubah' } },
+    });
+    const restored = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/versions/${version.json().data.id}/restore`,
+      headers,
+      payload: { revision: document.revision + 1 },
+    });
+    const file = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers,
+      payload: {
+        originalName: 'cp-version.pdf',
+        mimeType: 'application/pdf',
+        category: 'SUPPORTING_DOCUMENT',
+        contentBase64: Buffer.from('%PDF-1.4 test').toString('base64'),
+      },
+    });
+    const duplicateFile = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers,
+      payload: {
+        originalName: '../cp-version.pdf',
+        mimeType: 'application/pdf',
+        category: 'SUPPORTING_DOCUMENT',
+        contentBase64: Buffer.from('%PDF-1.4 test').toString('base64'),
+      },
+    });
+    const files = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers,
+    });
+    const deletedFile = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/attachments/${file.json().data.id}`,
+      headers,
+    });
+    const exported = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/exports`,
+      headers,
+      payload: { format: 'JSON' },
+    });
+    const exportDetail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${exported.json().data.id}`,
+      headers,
+    });
+    const crossTenantExport = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${exported.json().data.id}`,
+      headers: otherHeaders,
+    });
+    const audit = await app.inject({
+      method: 'GET',
+      url: '/api/v1/audit-logs?entityType=ExportJob',
+      headers,
+    });
+
+    expect(version.statusCode).toBe(201);
+    expect(version.json().data.versionNumber).toBe(1);
+    expect(restored.json().data.title).toBe('CP Version Phase 4');
+    expect(file.statusCode).toBe(201);
+    expect(duplicateFile.statusCode).toBe(400);
+    expect(files.json().data).toHaveLength(1);
+    expect(deletedFile.json().data.deletedAt).toBeTruthy();
+    expect(exported.statusCode).toBe(201);
+    expect(exportDetail.json().data.status).toBe('COMPLETED');
+    expect(crossTenantExport.statusCode).toBe(404);
+    expect(audit.json().meta.total).toBe(1);
+    await app.close();
+  });
+
+  it('menguji acceptance Phase 4 untuk locking, comment, attachment, approval, export, dan audit aman', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase4.accept@example.test');
+    const principalUser = createTenantUser(
+      base.activeSchool.id,
+      'PRINCIPAL',
+      'principal.phase4.accept@example.test',
+    );
+    const teacherUser = createTenantUser(
+      base.activeSchool.id,
+      'TEACHER',
+      'teacher.phase4.accept@example.test',
+    );
+    const supervisorUser = createTenantUser(
+      base.activeSchool.id,
+      'SUPERVISOR',
+      'supervisor.phase4.accept@example.test',
+    );
+    const guestUser = createTenantUser(base.activeSchool.id, 'GUEST', 'guest.phase4.accept@example.test');
+    createTenantUser(base.otherSchool.id, 'SCHOOL_ADMIN', 'other.phase4.accept@example.test');
+    const adminHeaders = authHeader(
+      await loginToken(app, 'admin.phase4.accept@example.test', base.activeSchool.id),
+    );
+    const teacherHeaders = authHeader(
+      await loginToken(app, teacherUser.email, base.activeSchool.id),
+    );
+    const supervisorHeaders = authHeader(
+      await loginToken(app, supervisorUser.email, base.activeSchool.id),
+    );
+    const otherHeaders = authHeader(
+      await loginToken(app, 'other.phase4.accept@example.test', base.otherSchool.id),
+    );
+    const document = await createDocument(app, adminHeaders, base, {
+      documentType: 'CP',
+      title: 'CP Acceptance Phase 4',
+      content: { body: 'Awal' },
+    });
+
+    const baseline = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/versions`,
+      headers: adminHeaders,
+      payload: { changeSummary: 'Baseline' },
+    });
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/documents/${document.id}`,
+      headers: adminHeaders,
+      payload: { revision: document.revision, title: 'CP Acceptance Updated' },
+    });
+    const stale = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/documents/${document.id}`,
+      headers: adminHeaders,
+      payload: { revision: document.revision, title: 'CP Stale' },
+    });
+    const versions = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${document.id}/versions`,
+      headers: adminHeaders,
+    });
+    const compare = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${document.id}/versions/compare?fromVersionId=${
+        baseline.json().data.id
+      }&toVersionId=${versions.json().data[0].id}`,
+      headers: adminHeaders,
+    });
+    const restoredVersion = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/versions/${baseline.json().data.id}/restore`,
+      headers: adminHeaders,
+      payload: { revision: updated.json().data.revision },
+    });
+    const versionCountAfterRestore = db.documentVersion.filter(
+      (item) => item.documentId === document.id,
+    ).length;
+    const rollbackAuditBeforeStaleRestore = db.auditLog.length;
+    const staleRestore = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/versions/${baseline.json().data.id}/restore`,
+      headers: adminHeaders,
+      payload: { revision: updated.json().data.revision },
+    });
+    const rollbackAuditAfterStaleRestore = db.auditLog.length;
+
+    const comment = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/comments`,
+      headers: teacherHeaders,
+      payload: { content: 'Perlu review bagian tujuan.', sectionKey: 'content.body' },
+    });
+    const reply = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/comments`,
+      headers: supervisorHeaders,
+      payload: { parentId: comment.json().data.id, content: 'Siap direview.' },
+    });
+    const unauthorizedEdit = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/documents/${document.id}/comments/${comment.json().data.id}`,
+      headers: supervisorHeaders,
+      payload: { content: 'Edit paksa' },
+    });
+    const resolved = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/comments/${comment.json().data.id}/resolve`,
+      headers: supervisorHeaders,
+    });
+    const reopened = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/comments/${comment.json().data.id}/reopen`,
+      headers: supervisorHeaders,
+    });
+    const deletedComment = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/documents/${document.id}/comments/${reply.json().data.id}`,
+      headers: supervisorHeaders,
+    });
+    const listedComments = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${document.id}/comments`,
+      headers: adminHeaders,
+    });
+    const crossTenantComments = await app.inject({
+      method: 'GET',
+      url: `/api/v1/documents/${document.id}/comments`,
+      headers: otherHeaders,
+    });
+
+    const invalidMime = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers: adminHeaders,
+      payload: {
+        originalName: 'notes.txt',
+        mimeType: 'text/plain',
+        contentBase64: Buffer.from('text').toString('base64'),
+      },
+    });
+    const tooLarge = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers: adminHeaders,
+      payload: {
+        originalName: 'large.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: Buffer.alloc(11 * 1024 * 1024, 1).toString('base64'),
+      },
+    });
+    const attachment = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers: adminHeaders,
+      payload: {
+        originalName: 'support.pdf',
+        mimeType: 'application/pdf',
+        category: 'REFERENCE',
+        contentBase64: Buffer.from('%PDF-1.4 attachment').toString('base64'),
+      },
+    });
+    const fakeMime = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers: adminHeaders,
+      payload: {
+        originalName: 'fake.pdf',
+        mimeType: 'application/pdf',
+        category: 'REFERENCE',
+        contentBase64: Buffer.from('not a pdf').toString('base64'),
+      },
+    });
+    const traversal = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/attachments`,
+      headers: adminHeaders,
+      payload: {
+        originalName: '..%2Fsecret.pdf',
+        mimeType: 'application/pdf',
+        category: 'REFERENCE',
+        contentBase64: Buffer.from('%PDF-1.4 attachment').toString('base64'),
+      },
+    });
+    const download = await app.inject({
+      method: 'GET',
+      url: `/api/v1/attachments/${attachment.json().data.id}/download`,
+      headers: adminHeaders,
+    });
+    const deletedAttachment = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/attachments/${attachment.json().data.id}`,
+      headers: adminHeaders,
+    });
+    const downloadDeleted = await app.inject({
+      method: 'GET',
+      url: `/api/v1/attachments/${attachment.json().data.id}/download`,
+      headers: adminHeaders,
+    });
+    const restoredAttachment = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/attachments/${attachment.json().data.id}/restore`,
+      headers: adminHeaders,
+    });
+    const downloadRestored = await app.inject({
+      method: 'GET',
+      url: `/api/v1/attachments/${attachment.json().data.id}/download`,
+      headers: adminHeaders,
+    });
+    const crossTenantAttachment = await app.inject({
+      method: 'GET',
+      url: `/api/v1/attachments/${attachment.json().data.id}`,
+      headers: otherHeaders,
+    });
+
+    const invalidApprover = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/approval-requests`,
+      headers: adminHeaders,
+      payload: {
+        assignedToId: guestUser.id,
+        message: 'Guest tidak boleh approve.',
+        revision: restoredVersion.json().data.revision,
+      },
+    });
+    const approval = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/approval-requests`,
+      headers: adminHeaders,
+      payload: {
+        assignedToId: principalUser.id,
+        message: 'Mohon approval.',
+        revision: restoredVersion.json().data.revision,
+      },
+    });
+    const duplicateApproval = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/approval-requests`,
+      headers: adminHeaders,
+      payload: {
+        assignedToId: principalUser.id,
+        message: 'Duplikat.',
+        revision: restoredVersion.json().data.revision + 1,
+      },
+    });
+    const concurrentApproval = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/documents/${document.id}/approval-requests`,
+        headers: adminHeaders,
+        payload: {
+          assignedToId: principalUser.id,
+          message: 'Concurrent A.',
+          revision: restoredVersion.json().data.revision + 1,
+        },
+      }),
+      app.inject({
+        method: 'POST',
+        url: `/api/v1/documents/${document.id}/approval-requests`,
+        headers: adminHeaders,
+        payload: {
+          assignedToId: principalUser.id,
+          message: 'Concurrent B.',
+          revision: restoredVersion.json().data.revision + 1,
+        },
+      }),
+    ]);
+    const approvalList = await app.inject({
+      method: 'GET',
+      url: '/api/v1/approval-requests?status=PENDING',
+      headers: supervisorHeaders,
+    });
+    const approvalDetail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/approval-requests/${approval.json().data.id}`,
+      headers: supervisorHeaders,
+    });
+    const cancelled = await app.inject({
+      method: 'POST',
+      url: `/api/v1/approval-requests/${approval.json().data.id}/cancel`,
+      headers: adminHeaders,
+      payload: { reason: 'Dibatalkan requester.' },
+    });
+    const rollbackHistoryBefore = db.documentStatusHistory.length;
+    const rollbackAuditBefore = db.auditLog.length;
+    const staleStatus = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/approve`,
+      headers: adminHeaders,
+      payload: { revision: restoredVersion.json().data.revision, reason: 'Stale approval.' },
+    });
+    const rollbackHistoryAfterStaleStatus = db.documentStatusHistory.length;
+    const rollbackAuditAfterStaleStatus = db.auditLog.length;
+
+    const jsonExport = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/exports`,
+      headers: adminHeaders,
+      payload: { format: 'JSON' },
+    });
+    const docxExport = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/exports`,
+      headers: adminHeaders,
+      payload: { format: 'DOCX' },
+    });
+    const pdfExport = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${document.id}/exports`,
+      headers: adminHeaders,
+      payload: { format: 'PDF' },
+    });
+    const exportDownload = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${jsonExport.json().data.id}/download`,
+      headers: adminHeaders,
+    });
+    const docxDownload = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${docxExport.json().data.id}/download`,
+      headers: adminHeaders,
+    });
+    const pdfDownload = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${pdfExport.json().data.id}/download`,
+      headers: adminHeaders,
+    });
+    const queuedExport = mockPrisma.exportJob.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        documentId: document.id,
+        requestedById: teacherUser.id,
+        format: 'JSON',
+        status: 'QUEUED',
+      },
+    });
+    const notReadyDownload = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${(await queuedExport).id}/download`,
+      headers: adminHeaders,
+    });
+    const failedExport = await mockPrisma.exportJob.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        documentId: document.id,
+        requestedById: teacherUser.id,
+        format: 'JSON',
+        status: 'FAILED',
+        errorMessage: 'Internal renderer stack hidden',
+      },
+    });
+    const failedDownload = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${failedExport.id}/download`,
+      headers: adminHeaders,
+    });
+    const expiredExport = await mockPrisma.exportJob.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        documentId: document.id,
+        requestedById: teacherUser.id,
+        format: 'JSON',
+        status: 'COMPLETED',
+        fileAttachmentId: jsonExport.json().data.fileAttachmentId,
+        expiresAt: new Date(Date.now() - 1000),
+      },
+    });
+    const expiredDownload = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${expiredExport.id}/download`,
+      headers: adminHeaders,
+    });
+    const crossTenantExport = await app.inject({
+      method: 'GET',
+      url: `/api/v1/exports/${jsonExport.json().data.id}`,
+      headers: otherHeaders,
+    });
+    const audit = await app.inject({ method: 'GET', url: '/api/v1/audit-logs', headers: adminHeaders });
+    const auditText = JSON.stringify(audit.json().data);
+
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().data.revision).toBe(2);
+    expect(stale.statusCode).toBe(409);
+    expect(restoredVersion.statusCode).toBe(200);
+    expect(versionCountAfterRestore).toBeGreaterThanOrEqual(2);
+    expect(staleRestore.statusCode).toBe(409);
+    expect(rollbackAuditAfterStaleRestore).toBe(rollbackAuditBeforeStaleRestore);
+    expect(compare.statusCode).toBe(200);
+    expect(comment.statusCode).toBe(201);
+    expect(reply.statusCode).toBe(201);
+    expect(unauthorizedEdit.statusCode).toBe(403);
+    expect(resolved.json().data.isResolved).toBe(true);
+    expect(reopened.json().data.isResolved).toBe(false);
+    expect(deletedComment.json().data.deletedAt).toBeTruthy();
+    expect(listedComments.json().data.some((item: Row) => item.id === reply.json().data.id)).toBe(false);
+    expect(crossTenantComments.statusCode).toBe(404);
+    expect(invalidMime.statusCode).toBe(415);
+    expect(tooLarge.statusCode).toBe(413);
+    expect(fakeMime.statusCode).toBe(415);
+    expect(traversal.statusCode).toBe(400);
+    expect(attachment.json().data.storageKey).not.toContain('support.pdf');
+    expect(attachment.json().data.checksum).toMatch(/^[a-f0-9]{64}$/);
+    expect(download.statusCode).toBe(200);
+    expect(deletedAttachment.json().data.deletedAt).toBeTruthy();
+    expect(downloadDeleted.statusCode).toBe(404);
+    expect(restoredAttachment.json().data.deletedAt).toBeNull();
+    expect(downloadRestored.statusCode).toBe(200);
+    expect(crossTenantAttachment.statusCode).toBe(404);
+    expect(invalidApprover.statusCode).toBe(403);
+    expect(approval.statusCode).toBe(201);
+    expect(duplicateApproval.statusCode).toBe(409);
+    expect(concurrentApproval.every((response) => response.statusCode === 409)).toBe(true);
+    expect(approvalList.json().meta.total).toBeGreaterThan(0);
+    expect(approvalDetail.json().data.id).toBe(approval.json().data.id);
+    expect(cancelled.json().data.status).toBe('CANCELLED');
+    expect(staleStatus.statusCode).toBe(409);
+    expect(rollbackHistoryAfterStaleStatus).toBe(rollbackHistoryBefore);
+    expect(rollbackAuditAfterStaleStatus).toBe(rollbackAuditBefore);
+    expect(jsonExport.statusCode).toBe(201);
+    expect(docxExport.statusCode).toBe(201);
+    expect(pdfExport.statusCode).toBe(201);
+    expect(exportDownload.statusCode).toBe(200);
+    expect(JSON.parse(exportDownload.body).document.id).toBe(document.id);
+    expect(docxDownload.rawPayload.subarray(0, 4).toString('binary')).toBe('PK\u0003\u0004');
+    expect(docxDownload.rawPayload.includes(Buffer.from('[Content_Types].xml'))).toBe(true);
+    expect(pdfDownload.rawPayload.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(notReadyDownload.statusCode).toBe(409);
+    expect(failedDownload.statusCode).toBe(500);
+    expect(failedDownload.json().error.message).not.toMatch(/stack|renderer/i);
+    expect(expiredDownload.statusCode).toBe(409);
+    expect(crossTenantExport.statusCode).toBe(404);
+    expect(auditText).not.toMatch(/password|token|secret|contentBase64/i);
+    await app.close();
+  }, 15000);
 });

@@ -32,6 +32,20 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(15 * 60),
+  FILE_STORAGE_PROVIDER: z.enum(['local']).default('local'),
+  FILE_STORAGE_PATH: z.string().min(1).default('./storage'),
+  FILE_MAX_SIZE_MB: z.coerce.number().int().positive().default(10),
+  FILE_ALLOWED_MIME_TYPES: z
+    .string()
+    .default(
+      [
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/msword',
+        'image/jpeg',
+        'image/png',
+      ].join(','),
+    ),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -62,6 +76,9 @@ export const env = {
   ...parsed.data,
   CORS_ORIGINS: parsed.data.CORS_ORIGINS.split(',')
     .map((origin) => origin.trim())
+    .filter(Boolean),
+  FILE_ALLOWED_MIME_TYPES: parsed.data.FILE_ALLOWED_MIME_TYPES.split(',')
+    .map((mimeType) => mimeType.trim())
     .filter(Boolean),
 };
 

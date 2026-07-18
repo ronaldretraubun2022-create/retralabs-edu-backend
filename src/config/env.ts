@@ -46,6 +46,13 @@ const envSchema = z.object({
         'image/png',
       ].join(','),
     ),
+  AI_PROVIDER: z.enum(['mock', 'openai_compatible']).default('mock'),
+  AI_MODEL: z.string().trim().min(1).default('mock-edu-v1'),
+  AI_PROVIDER_BASE_URL: z.string().url().optional(),
+  AI_PROVIDER_API_KEY: z.string().optional(),
+  AI_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  PAYMENT_PROVIDER: z.enum(['mock', 'manual']).default('mock'),
+  PAYMENT_WEBHOOK_SECRET: z.string().default('dev-payment-webhook-secret-change-before-production'),
 });
 
 const parsed = envSchema.safeParse(process.env);

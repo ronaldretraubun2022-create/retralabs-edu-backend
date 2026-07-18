@@ -7,6 +7,14 @@ const prisma = new PrismaClient();
 
 const requiredEnv = (key: string) => {
   const value = process.env[key]?.trim();
+  const developmentDefaults: Record<string, string> = {
+    SEED_OWNER_EMAIL: 'owner@example.test',
+    SEED_OWNER_PASSWORD: 'change-before-production-owner-password',
+    SEED_ADMIN_PASSWORD: 'change-before-production-admin-password',
+  };
+  if (!value && process.env.NODE_ENV !== 'production' && developmentDefaults[key]) {
+    return developmentDefaults[key];
+  }
   if (!value) throw new Error(`${key} wajib diisi untuk menjalankan seed.`);
   return value;
 };
@@ -156,6 +164,114 @@ const roleSeeds: Array<{ role: SchoolRole; emailPrefix: string; displayName: str
   { role: 'GUEST', emailPrefix: 'guest', displayName: 'Tamu' },
 ];
 
+const baseFeatures = {
+  AI_GENERATION: true,
+  EXPORT_PDF: true,
+  EXPORT_DOCX: true,
+  APPROVAL: true,
+  AUDIT_LOG: true,
+  MULTI_SCHOOL: false,
+  ADVANCED_REPORTS: false,
+  FILE_UPLOAD: true,
+  PRIORITY_SUPPORT: false,
+};
+
+const subscriptionPlanSeeds = [
+  {
+    code: 'FREE',
+    name: 'Free',
+    description: 'Paket gratis untuk sekolah mencoba fitur dasar RetraLabs Edu.',
+    price: 0,
+    maxUsers: 5,
+    maxSchools: 1,
+    aiUnits: 25,
+    storageBytes: 100 * 1024 * 1024,
+    features: { ...baseFeatures, APPROVAL: false, AUDIT_LOG: false },
+  },
+  {
+    code: 'TEACHER_PRO',
+    name: 'Teacher Pro',
+    description: 'Paket guru untuk produktivitas dokumen kurikulum AI.',
+    price: 99000,
+    maxUsers: 1,
+    maxSchools: 1,
+    aiUnits: 500,
+    storageBytes: 1024 * 1024 * 1024,
+    features: { ...baseFeatures },
+  },
+  {
+    code: 'SCHOOL',
+    name: 'School',
+    description: 'Paket sekolah untuk kolaborasi dokumen kurikulum.',
+    price: 499000,
+    maxUsers: 50,
+    maxSchools: 1,
+    aiUnits: 3000,
+    storageBytes: 10 * 1024 * 1024 * 1024,
+    features: { ...baseFeatures },
+  },
+  {
+    code: 'SCHOOL_PLUS',
+    name: 'School Plus',
+    description: 'Paket sekolah lanjutan dengan multi-school dan laporan.',
+    price: 999000,
+    maxUsers: 250,
+    maxSchools: 5,
+    aiUnits: 10000,
+    storageBytes: 50 * 1024 * 1024 * 1024,
+    features: { ...baseFeatures, MULTI_SCHOOL: true, ADVANCED_REPORTS: true },
+  },
+  {
+    code: 'ENTERPRISE',
+    name: 'Enterprise',
+    description: 'Paket enterprise untuk yayasan atau dinas pendidikan.',
+    price: 0,
+    maxUsers: null,
+    maxSchools: null,
+    aiUnits: 100000,
+    storageBytes: 500 * 1024 * 1024 * 1024,
+    features: { ...baseFeatures, MULTI_SCHOOL: true, ADVANCED_REPORTS: true, PRIORITY_SUPPORT: true },
+  },
+  {
+    code: 'STARTER',
+    name: 'Starter Legacy Alias',
+    description: 'Alias kompatibilitas untuk paket FREE.',
+    price: 0,
+    maxUsers: 25,
+    maxSchools: 1,
+    aiUnits: 25,
+    storageBytes: 100 * 1024 * 1024,
+    features: { ...baseFeatures },
+  },
+  {
+    code: 'NEWSROOM_PRO',
+    name: 'Newsroom Pro Legacy Alias',
+    description: 'Alias kompatibilitas untuk SCHOOL_PLUS.',
+    price: 299000,
+    maxUsers: 250,
+    maxSchools: 5,
+    aiUnits: 10000,
+    storageBytes: 50 * 1024 * 1024 * 1024,
+    features: { ...baseFeatures, MULTI_SCHOOL: true, ADVANCED_REPORTS: true },
+  },
+];
+
+const aiPromptTemplateSeeds = [
+  'CLEAN_TRANSCRIPT',
+  'GENERATE_CP',
+  'GENERATE_TP',
+  'GENERATE_ATP',
+  'GENERATE_PROTA',
+  'GENERATE_PROSEM',
+  'GENERATE_RPP',
+  'GENERATE_MODUL',
+  'GENERATE_KKTP',
+  'GENERATE_ASSESSMENT',
+  'IMPROVE_DOCUMENT',
+  'SUMMARIZE_DOCUMENT',
+  'GENERATE_REVIEW_SUGGESTIONS',
+] as const;
+
 const upsertSeedUser = async (
   email: string,
   displayName: string,
@@ -199,6 +315,79 @@ const run = async () => {
     'SUPER_ADMIN',
   );
   const owner = await upsertSeedUser(seedOwnerEmail, 'RetraLabs Edu Owner', seedOwnerPassword);
+
+  for (const plan of subscriptionPlanSeeds) {
+    await prisma.subscriptionPlan.upsert({
+      where: { code: plan.code },
+      update: {
+        ...plan,
+        priceCents: Math.round(plan.price * 100),
+        aiNewsQuota: plan.aiUnits,
+        aiTranscriptionMinutesQuota: plan.aiUnits,
+        aiImageQuota: plan.aiUnits,
+        status: 'ACTIVE',
+        currency: 'IDR',
+        billingInterval: 'MONTHLY',
+        isActive: true,
+        deletedAt: null,
+      },
+      create: {
+        ...plan,
+        priceCents: Math.round(plan.price * 100),
+        aiNewsQuota: plan.aiUnits,
+        aiTranscriptionMinutesQuota: plan.aiUnits,
+        aiImageQuota: plan.aiUnits,
+        status: 'ACTIVE',
+        currency: 'IDR',
+        billingInterval: 'MONTHLY',
+        isActive: true,
+      },
+    });
+  }
+
+  for (const feature of aiPromptTemplateSeeds) {
+    const code = `DEFAULT_${feature}`;
+    await prisma.aiPromptTemplate.upsert({
+      where: { code_version: { code, version: 1 } },
+      update: {
+        name: `Default ${feature}`,
+        feature,
+        systemPrompt: 'Anda adalah asisten AI kurikulum RetraLabs Edu. Gunakan bahasa Indonesia profesional dan struktur dokumen pendidikan.',
+        userPromptTemplate: `Buat output terstruktur untuk fitur ${feature} berdasarkan input tenant aktif.`,
+        outputSchema: {
+          type: 'object',
+          required: ['title', 'summary', 'content'],
+          properties: {
+            title: { type: 'string' },
+            summary: { type: 'string' },
+            content: { type: 'object' },
+            suggestions: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        isActive: true,
+        deletedAt: null,
+      },
+      create: {
+        code,
+        name: `Default ${feature}`,
+        feature,
+        version: 1,
+        systemPrompt: 'Anda adalah asisten AI kurikulum RetraLabs Edu. Gunakan bahasa Indonesia profesional dan struktur dokumen pendidikan.',
+        userPromptTemplate: `Buat output terstruktur untuk fitur ${feature} berdasarkan input tenant aktif.`,
+        outputSchema: {
+          type: 'object',
+          required: ['title', 'summary', 'content'],
+          properties: {
+            title: { type: 'string' },
+            summary: { type: 'string' },
+            content: { type: 'object' },
+            suggestions: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        isActive: true,
+      },
+    });
+  }
 
   for (const [schoolIndex, schoolSeed] of schools.entries()) {
     const school = await prisma.school.upsert({

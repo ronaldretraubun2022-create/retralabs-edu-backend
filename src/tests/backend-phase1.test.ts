@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,6 +36,15 @@ const db: Record<string, Row[]> = {
   documentApprovalRequest: [],
   documentApprovalDecisionRecord: [],
   auditLog: [],
+  subscriptionPlan: [],
+  schoolSubscription: [],
+  paymentTransaction: [],
+  paymentWebhookEvent: [],
+  quotaLedger: [],
+  usageLedger: [],
+  aiGenerationJob: [],
+  aiPromptTemplate: [],
+  internalNotification: [],
   user: [],
   schoolMembership: [],
   refreshSession: [],
@@ -52,6 +61,7 @@ const matches = (row: Row, where: Row = {}): boolean =>
     if (value && typeof value === 'object' && 'gt' in value) return row[key] > value.gt;
     if (value && typeof value === 'object' && 'gte' in value) return row[key] >= value.gte;
     if (value && typeof value === 'object' && 'lte' in value) return row[key] <= value.lte;
+    if (value && typeof value === 'object' && 'lt' in value) return row[key] < value.lt;
     if (value && typeof value === 'object' && 'contains' in value) {
       return String(row[key] || '')
         .toLowerCase()
@@ -146,6 +156,25 @@ const nullableDefaults = (name: keyof typeof db) => {
   if (name === 'documentExport') return { status: 'COMPLETED' };
   if (name === 'exportJob') return { status: 'QUEUED' };
   if (name === 'documentComment') return { isResolved: false, resolvedAt: null };
+  if (name === 'subscriptionPlan')
+    return {
+      status: 'ACTIVE',
+      currency: 'IDR',
+      billingInterval: 'MONTHLY',
+      isActive: true,
+      features: {},
+      price: 0,
+      aiUnits: 0,
+      storageBytes: 0,
+    };
+  if (name === 'schoolSubscription')
+    return { status: 'TRIAL', cancelAtPeriodEnd: false, provider: 'MOCK', metadata: {} };
+  if (name === 'paymentTransaction')
+    return { status: 'PENDING', provider: 'MOCK', currency: 'IDR', amount: 0, metadata: {} };
+  if (name === 'aiGenerationJob') return { status: 'QUEUED', provider: 'MOCK', usageUnits: 0 };
+  if (name === 'aiPromptTemplate') return { isActive: false, outputSchema: {} };
+  if (name === 'internalNotification') return { status: 'UNREAD', deletedAt: null };
+  if (name === 'paymentWebhookEvent') return { status: 'RECEIVED', metadata: {} };
   return {};
 };
 
@@ -215,6 +244,15 @@ const mockPrisma = {
   documentApprovalRequest: createDelegate('documentApprovalRequest'),
   documentApprovalDecisionRecord: createDelegate('documentApprovalDecisionRecord'),
   auditLog: createDelegate('auditLog'),
+  subscriptionPlan: createDelegate('subscriptionPlan'),
+  schoolSubscription: createDelegate('schoolSubscription'),
+  paymentTransaction: createDelegate('paymentTransaction'),
+  paymentWebhookEvent: createDelegate('paymentWebhookEvent'),
+  quotaLedger: createDelegate('quotaLedger'),
+  usageLedger: createDelegate('usageLedger'),
+  aiGenerationJob: createDelegate('aiGenerationJob'),
+  aiPromptTemplate: createDelegate('aiPromptTemplate'),
+  internalNotification: createDelegate('internalNotification'),
   user: createDelegate('user'),
   schoolMembership: createDelegate('schoolMembership'),
   refreshSession: createDelegate('refreshSession'),
@@ -2299,6 +2337,555 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(expiredDownload.statusCode).toBe(409);
     expect(crossTenantExport.statusCode).toBe(404);
     expect(auditText).not.toMatch(/password|token|secret|contentBase64/i);
+    await app.close();
+  }, 15000);
+
+  const phase5Features = {
+    AI_GENERATION: true,
+    EXPORT_PDF: true,
+    EXPORT_DOCX: true,
+    APPROVAL: true,
+    AUDIT_LOG: true,
+    MULTI_SCHOOL: true,
+    ADVANCED_REPORTS: true,
+    FILE_UPLOAD: true,
+    PRIORITY_SUPPORT: false,
+  };
+
+  const webhookSignature = (payload: Row) => {
+    const raw = JSON.stringify(payload);
+    return createHash('sha256')
+      .update(`dev-payment-webhook-secret-change-before-production:${raw}`)
+      .digest('hex');
+  };
+
+  const createPhase5Plan = async (
+    app: TestApp,
+    headers: Record<string, string>,
+    overrides: Row = {},
+  ) =>
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/subscription-plans',
+        headers,
+        payload: {
+          code: overrides.code ?? `P5_${randomUUID().slice(0, 8).toUpperCase()}`,
+          name: overrides.name ?? 'Phase 5 Plan',
+          price: overrides.price ?? 100000,
+          billingInterval: 'MONTHLY',
+          currency: 'IDR',
+          maxUsers: overrides.maxUsers ?? 10,
+          maxSchools: overrides.maxSchools ?? 1,
+          aiUnits: overrides.aiUnits ?? 10,
+          storageBytes: overrides.storageBytes ?? 1024 * 1024,
+          features: overrides.features ?? phase5Features,
+          isActive: true,
+        },
+      })
+    ).json().data;
+
+  const activatePlan = async (
+    app: TestApp,
+    headers: Record<string, string>,
+    planId: string,
+    provider = 'MOCK',
+  ) => {
+    const checkout = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/checkout',
+      headers,
+      payload: { planId, provider },
+    });
+    const confirmed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/payments/${checkout.json().data.id}/mock-confirm`,
+      headers,
+    });
+    return { checkout, confirmed };
+  };
+
+  it('Phase 5 AI Edu: mock sukses, idempotency, tenant isolation, apply, dan approved document aman', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase5@example.test');
+    createTenantUser(base.otherSchool.id, 'SCHOOL_ADMIN', 'other.phase5@example.test');
+    const adminHeaders = authHeader(
+      await loginToken(app, 'admin.phase5@example.test', base.activeSchool.id),
+    );
+    const otherHeaders = authHeader(
+      await loginToken(app, 'other.phase5@example.test', base.otherSchool.id),
+    );
+    const plan = await createPhase5Plan(app, superHeaders, { aiUnits: 20 });
+    await activatePlan(app, adminHeaders, plan.id);
+    const document = await createDocument(app, adminHeaders, base, {
+      documentType: 'CP',
+      title: 'CP AI Phase 5',
+    });
+
+    const defaultFree = await app.inject({
+      method: 'GET',
+      url: '/api/v1/subscription',
+      headers: adminHeaders,
+    });
+    const template = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/prompt-templates',
+      headers: superHeaders,
+      payload: {
+        code: 'DEFAULT_GENERATE_CP_TEST',
+        name: 'Default CP Test',
+        feature: 'GENERATE_CP',
+        version: 1,
+        systemPrompt: 'Anda adalah AI kurikulum RetraLabs Edu.',
+        userPromptTemplate: 'Buat CP untuk input tenant aktif.',
+        outputSchema: { type: 'object' },
+        isActive: true,
+      },
+    });
+    const generation = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        schoolId: base.otherSchool.id,
+        feature: 'GENERATE_CP',
+        documentId: document.id,
+        promptTemplateId: template.json().data.id,
+        idempotencyKey: 'idem-generate-cp-001',
+        input: { title: 'CP Informatika Fase E' },
+      },
+    });
+    const duplicate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'GENERATE_CP',
+        documentId: document.id,
+        idempotencyKey: 'idem-generate-cp-001',
+        input: { title: 'CP Informatika Fase E' },
+      },
+    });
+    const crossTenantJob = await app.inject({
+      method: 'GET',
+      url: `/api/v1/ai/generations/${generation.json().data.id}`,
+      headers: otherHeaders,
+    });
+    const apply = await app.inject({
+      method: 'POST',
+      url: `/api/v1/ai/generations/${generation.json().data.id}/apply`,
+      headers: adminHeaders,
+      payload: { revision: document.revision },
+    });
+    await mockPrisma.curriculumDocument.update({
+      where: { id: document.id },
+      data: { status: 'APPROVED' },
+    });
+    const improveApproved = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'IMPROVE_DOCUMENT',
+        documentId: document.id,
+        idempotencyKey: 'idem-improve-approved-001',
+        input: { instruction: 'Perbaiki bahasa.' },
+      },
+    });
+    const applyApproved = await app.inject({
+      method: 'POST',
+      url: `/api/v1/ai/generations/${improveApproved.json().data.id}/apply`,
+      headers: adminHeaders,
+      payload: { revision: apply.json().data.document.revision },
+    });
+    const usage = await app.inject({
+      method: 'GET',
+      url: '/api/v1/usage?category=AI',
+      headers: adminHeaders,
+    });
+    const notifications = await app.inject({
+      method: 'GET',
+      url: '/api/v1/notifications',
+      headers: adminHeaders,
+    });
+
+    expect(defaultFree.statusCode).toBe(200);
+    expect(template.statusCode).toBe(201);
+    expect(generation.statusCode).toBe(201);
+    expect(generation.json().data.requestType).toBe('GENERATE_CP');
+    expect(generation.json().data.status).toBe('COMPLETED');
+    expect(duplicate.json().data.id).toBe(generation.json().data.id);
+    expect(crossTenantJob.statusCode).toBe(404);
+    expect(apply.statusCode).toBe(200);
+    expect(apply.json().data.document.revision).toBe(document.revision + 1);
+    expect(improveApproved.statusCode).toBe(201);
+    expect(applyApproved.statusCode).toBe(409);
+    expect(usage.json().meta.total).toBe(2);
+    expect(notifications.json().meta.total).toBeGreaterThan(0);
+    await app.close();
+  }, 15000);
+
+  it('Phase 5 AI provider failure, timeout, invalid structured response, input besar, quota, dan no debit saat gagal', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase5.ai-errors@example.test');
+    const adminHeaders = authHeader(
+      await loginToken(app, 'admin.phase5.ai-errors@example.test', base.activeSchool.id),
+    );
+    const plan = await createPhase5Plan(app, superHeaders, { aiUnits: 1 });
+    await activatePlan(app, adminHeaders, plan.id);
+
+    const failure = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'GENERATE_TP',
+        idempotencyKey: 'idem-provider-failure',
+        input: { mockBehavior: 'failure' },
+      },
+    });
+    const timeout = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'GENERATE_TP',
+        idempotencyKey: 'idem-provider-timeout',
+        input: { mockBehavior: 'timeout' },
+      },
+    });
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'GENERATE_TP',
+        idempotencyKey: 'idem-provider-invalid',
+        input: { mockBehavior: 'invalid_structured_response' },
+      },
+    });
+    const tooLarge = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'GENERATE_TP',
+        idempotencyKey: 'idem-large-input',
+        input: { text: 'x'.repeat(110_000) },
+      },
+    });
+    const successAi = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'GENERATE_TP',
+        idempotencyKey: 'idem-provider-success',
+        input: { title: 'TP 1' },
+      },
+    });
+    const exhausted = await app.inject({
+      method: 'POST',
+      url: '/api/v1/ai/generations',
+      headers: adminHeaders,
+      payload: {
+        feature: 'GENERATE_TP',
+        idempotencyKey: 'idem-provider-exhausted',
+        input: { title: 'TP 2' },
+      },
+    });
+
+    const storedAiText = JSON.stringify(db.aiGenerationJob);
+    expect(failure.statusCode).toBe(503);
+    expect(timeout.statusCode).toBe(504);
+    expect(invalid.statusCode).toBe(502);
+    expect(tooLarge.statusCode).toBe(400);
+    expect(successAi.statusCode).toBe(201);
+    expect(exhausted.statusCode).toBe(402);
+    expect(db.usageLedger.filter((item) => item.category === 'AI')).toHaveLength(1);
+    expect(storedAiText).not.toMatch(/contentBase64/);
+    await app.close();
+  }, 15000);
+
+  it('Phase 5 subscription/payment: Decimal amount, webhook signature, duplicate idempotent, change, cancel, reactivate, history', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase5.pay@example.test');
+    const adminHeaders = authHeader(
+      await loginToken(app, 'admin.phase5.pay@example.test', base.activeSchool.id),
+    );
+    const plan = await createPhase5Plan(app, superHeaders, {
+      code: 'P5_DECIMAL',
+      price: 123456.78,
+      aiUnits: 20,
+    });
+    const checkout = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/checkout',
+      headers: adminHeaders,
+      payload: { planId: plan.id, provider: 'MOCK' },
+    });
+    const payment = checkout.json().data;
+    const webhookPayload = {
+      eventId: 'evt-paid-001',
+      type: 'payment.paid',
+      invoiceNumber: payment.invoiceNumber,
+      amount: 123456.78,
+      currency: 'IDR',
+      metadata: { credential: 'must-not-store' },
+    };
+    const invalidWebhook = await app.inject({
+      method: 'POST',
+      url: '/api/v1/webhooks/payments/mock',
+      headers: { 'x-payment-signature': 'bad-signature' },
+      payload: webhookPayload,
+    });
+    const paidWebhook = await app.inject({
+      method: 'POST',
+      url: '/api/v1/webhooks/payments/mock',
+      headers: { 'x-payment-signature': webhookSignature(webhookPayload) },
+      payload: webhookPayload,
+    });
+    const duplicateWebhook = await app.inject({
+      method: 'POST',
+      url: '/api/v1/webhooks/payments/mock',
+      headers: { 'x-payment-signature': webhookSignature(webhookPayload) },
+      payload: webhookPayload,
+    });
+    const secondPlan = await createPhase5Plan(app, superHeaders, { code: 'P5_CHANGE', price: 200000 });
+    const changePlan = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/change-plan',
+      headers: adminHeaders,
+      payload: { planId: secondPlan.id },
+    });
+    const cancel = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/cancel',
+      headers: adminHeaders,
+      payload: { reason: 'Acceptance test' },
+    });
+    const reactivate = await app.inject({
+      method: 'POST',
+      url: '/api/v1/subscription/reactivate',
+      headers: adminHeaders,
+    });
+    const history = await app.inject({
+      method: 'GET',
+      url: '/api/v1/subscription/history',
+      headers: adminHeaders,
+    });
+    const paymentDetail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/payments/${payment.id}`,
+      headers: adminHeaders,
+    });
+    const auditText = JSON.stringify(db.auditLog);
+    const eventText = JSON.stringify(db.paymentWebhookEvent);
+
+    expect(checkout.statusCode).toBe(201);
+    expect(Number(payment.amount)).toBe(123456.78);
+    expect(payment.amountCents).toBe(12345678);
+    expect(invalidWebhook.statusCode).toBe(401);
+    expect(paidWebhook.statusCode).toBe(200);
+    expect(duplicateWebhook.json().data.duplicate).toBe(true);
+    expect(db.schoolSubscription.filter((item) => item.status === 'ACTIVE')).toHaveLength(1);
+    expect(changePlan.statusCode).toBe(200);
+    expect(cancel.json().data.status).toBe('CANCELLED');
+    expect(reactivate.json().data.status).toBe('ACTIVE');
+    expect(history.json().data.length).toBeGreaterThanOrEqual(2);
+    expect(paymentDetail.json().data.status).toBe('PAID');
+    expect(auditText).not.toMatch(/webhook|secret|credential|checkoutUrl/i);
+    expect(eventText).not.toMatch(/must-not-store|raw|secret/i);
+    await app.close();
+  }, 15000);
+
+  it('Phase 5 usage dan limit: debit, credit, adjustment, duplicate idempotency, maxUsers, storage quota', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase5.limit@example.test');
+    const extraUser = createTenantUser(base.activeSchool.id, 'TEACHER', 'teacher.phase5.limit@example.test');
+    const blockedUser = createTenantUser(base.otherSchool.id, 'TEACHER', 'blocked.phase5.limit@example.test');
+    const adminHeaders = authHeader(
+      await loginToken(app, 'admin.phase5.limit@example.test', base.activeSchool.id),
+    );
+    const plan = await createPhase5Plan(app, superHeaders, {
+      code: 'P5_LIMIT',
+      maxUsers: 2,
+      aiUnits: 5,
+      storageBytes: 8,
+    });
+    await activatePlan(app, adminHeaders, plan.id);
+    const credit = await app.inject({
+      method: 'POST',
+      url: '/api/v1/usage/adjustments',
+      headers: adminHeaders,
+      payload: {
+        category: 'AI',
+        feature: 'GENERATE_CP',
+        units: 2,
+        direction: 'CREDIT',
+        idempotencyKey: 'usage-credit-001',
+        metadata: { reason: 'bonus' },
+      },
+    });
+    const duplicateCredit = await app.inject({
+      method: 'POST',
+      url: '/api/v1/usage/adjustments',
+      headers: adminHeaders,
+      payload: {
+        category: 'AI',
+        feature: 'GENERATE_CP',
+        units: 2,
+        direction: 'CREDIT',
+        idempotencyKey: 'usage-credit-001',
+        metadata: { reason: 'duplicate' },
+      },
+    });
+    const adjustment = await app.inject({
+      method: 'POST',
+      url: '/api/v1/usage/adjustments',
+      headers: adminHeaders,
+      payload: {
+        category: 'DOCUMENTS',
+        feature: 'MANUAL',
+        units: 1,
+        direction: 'ADJUSTMENT',
+        idempotencyKey: 'usage-adjust-001',
+        metadata: {},
+      },
+    });
+    const maxUser = await app.inject({
+      method: 'POST',
+      url: `/api/v1/schools/${base.activeSchool.id}/memberships`,
+      headers: adminHeaders,
+      payload: { userId: blockedUser.id, role: 'TEACHER' },
+    });
+    const storageBlocked = await app.inject({
+      method: 'POST',
+      url: `/api/v1/documents/${(await createDocument(app, adminHeaders, base)).id}/attachments`,
+      headers: adminHeaders,
+      payload: {
+        originalName: 'large.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: Buffer.from('%PDF-1.4 too-large').toString('base64'),
+      },
+    });
+
+    expect(extraUser.id).toBeTruthy();
+    expect(credit.statusCode).toBe(201);
+    expect(duplicateCredit.json().data.id).toBe(credit.json().data.id);
+    expect(adjustment.statusCode).toBe(201);
+    expect(maxUser.statusCode).toBe(402);
+    expect(storageBlocked.statusCode).toBe(402);
+    expect(db.usageLedger.some((item) => item.direction === 'CREDIT')).toBe(true);
+    expect(db.usageLedger.some((item) => item.direction === 'ADJUSTMENT')).toBe(true);
+    await app.close();
+  }, 15000);
+
+  it('Phase 5 notification: own list, unread count, mark read, read all, user lain dan tenant lain ditolak', async () => {
+    const { buildApp } = await import('../app.js');
+    const app = await buildApp();
+    createTestUser();
+    const superHeaders = authHeader(await loginToken(app, 'super.admin@example.test'));
+    const base = await createBaseData(app, superHeaders);
+    const adminUser = createTenantUser(base.activeSchool.id, 'SCHOOL_ADMIN', 'admin.phase5.notify@example.test');
+    const otherUser = createTenantUser(base.activeSchool.id, 'TEACHER', 'teacher.phase5.notify@example.test');
+    createTenantUser(base.otherSchool.id, 'SCHOOL_ADMIN', 'other.phase5.notify@example.test');
+    const adminHeaders = authHeader(await loginToken(app, adminUser.email, base.activeSchool.id));
+    const otherUserHeaders = authHeader(await loginToken(app, otherUser.email, base.activeSchool.id));
+    const otherTenantHeaders = authHeader(
+      await loginToken(app, 'other.phase5.notify@example.test', base.otherSchool.id),
+    );
+    const first = await mockPrisma.internalNotification.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        recipientUserId: adminUser.id,
+        type: 'SYSTEM',
+        title: 'Sistem',
+        body: 'Notifikasi sistem.',
+      },
+    });
+    await mockPrisma.internalNotification.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        recipientUserId: otherUser.id,
+        type: 'SYSTEM',
+        title: 'User lain',
+        body: 'Tidak boleh terbaca admin.',
+      },
+    });
+    await mockPrisma.internalNotification.create({
+      data: {
+        schoolId: base.otherSchool.id,
+        recipientUserId: adminUser.id,
+        type: 'SYSTEM',
+        title: 'Tenant lain',
+        body: 'Tidak boleh terbaca lintas tenant.',
+      },
+    });
+    const list = await app.inject({ method: 'GET', url: '/api/v1/notifications', headers: adminHeaders });
+    const count = await app.inject({
+      method: 'GET',
+      url: '/api/v1/notifications/unread-count',
+      headers: adminHeaders,
+    });
+    const read = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/notifications/${first.id}/read`,
+      headers: adminHeaders,
+    });
+    const deniedOtherUser = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/notifications/${first.id}/read`,
+      headers: otherUserHeaders,
+    });
+    const deniedOtherTenant = await app.inject({
+      method: 'GET',
+      url: `/api/v1/notifications/${first.id}`,
+      headers: otherTenantHeaders,
+    });
+    await mockPrisma.internalNotification.create({
+      data: {
+        schoolId: base.activeSchool.id,
+        recipientUserId: adminUser.id,
+        type: 'SYSTEM',
+        title: 'Sistem 2',
+        body: 'Notifikasi kedua.',
+      },
+    });
+    const readAll = await app.inject({
+      method: 'POST',
+      url: '/api/v1/notifications/read-all',
+      headers: adminHeaders,
+    });
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/notifications/${first.id}`,
+      headers: adminHeaders,
+    });
+
+    expect(list.json().meta.total).toBe(1);
+    expect(count.json().data.count).toBe(1);
+    expect(read.json().data.status).toBe('READ');
+    expect(deniedOtherUser.statusCode).toBe(404);
+    expect(deniedOtherTenant.statusCode).toBe(404);
+    expect(readAll.json().data.count).toBe(1);
+    expect(deleted.json().data.deletedAt).toBeTruthy();
     await app.close();
   }, 15000);
 });

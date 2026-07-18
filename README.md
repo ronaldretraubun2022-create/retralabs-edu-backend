@@ -1,6 +1,6 @@
 # RetraLabs Edu Backend
 
-Backend REST API untuk RetraLabs Edu. Phase 4 mencakup fondasi Phase 1/2/3 ditambah approval lanjutan, versioning dokumen, file metadata, audit log, dan export dokumen berbasis tenant sekolah aktif.
+Backend REST API untuk RetraLabs Edu. Phase 5 mencakup fondasi Phase 1-4 ditambah AI job, paket langganan, pembayaran mock, kuota AI, dan notifikasi internal berbasis tenant sekolah aktif.
 
 ## Stack
 
@@ -37,6 +37,13 @@ FILE_STORAGE_PROVIDER=local
 FILE_STORAGE_PATH=./storage
 FILE_MAX_SIZE_MB=10
 FILE_ALLOWED_MIME_TYPES=application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/jpeg,image/png
+AI_PROVIDER=mock
+AI_MODEL=mock-edu-v1
+AI_PROVIDER_BASE_URL=
+AI_PROVIDER_API_KEY=
+AI_PROVIDER_TIMEOUT_MS=30000
+PAYMENT_PROVIDER=mock
+PAYMENT_WEBHOOK_SECRET=change-before-production-payment-webhook-secret
 SEED_OWNER_EMAIL=owner@example.test
 SEED_OWNER_PASSWORD=change-before-production-owner-password
 SEED_ADMIN_PASSWORD=change-before-production-admin-password
@@ -108,6 +115,9 @@ src/
     academic-years/
     semesters/
     documents/
+    billing/
+    ai/
+    notifications/
   tests/
 prisma/
   schema.prisma
@@ -133,6 +143,14 @@ prisma/
 - `ExportJob`: job export dokumen `JSON`, `DOCX`, dan `PDF` dengan file hasil sebagai attachment.
 - `DocumentFile` dan `DocumentExport`: tabel kompatibilitas metadata/export draft awal Phase 4.
 - `AuditLog`: audit trail aksi penting tenant.
+- `SubscriptionPlan`: paket langganan sekolah, harga Decimal, limit user/sekolah/storage/AI, dan feature set.
+- `SchoolSubscription`: riwayat subscription sekolah dengan satu subscription aktif per sekolah.
+- `PaymentTransaction`: pembayaran provider mock/manual tanpa secret/token provider.
+- `UsageLedger`: ledger append-only untuk AI, storage, export, users, dan documents.
+- `QuotaLedger`: tabel kompatibilitas kuota AI lama yang sudah diintegrasikan ke usage ledger umum.
+- `AiPromptTemplate`: versi prompt AI per fitur kurikulum dengan output schema.
+- `AiGenerationJob`: job AI tenant untuk transcript cleaning, generate CP/TP/ATP/PROTA/PROSEM/RPP/MODUL/KKTP/assessment, improve/summarize dokumen, dan review suggestions.
+- `InternalNotification`: notifikasi internal tenant/user.
 - `User`: akun login internal.
 - `SchoolMembership`: role user per sekolah.
 - `RefreshSession`: sesi refresh token yang disimpan sebagai hash.
@@ -260,6 +278,10 @@ Permission dokumen:
 - `attachments.delete`: `OWNER`, `SCHOOL_ADMIN`, `OPERATOR`
 - `exports.create/read/delete`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`, `SUPERVISOR`
 - `audit.read`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `SUPERVISOR`
+- `ai.use`: `OWNER`, `SCHOOL_ADMIN`, `PRINCIPAL`, `TEACHER`, `OPERATOR`
+- `ai.jobs.read`, `ai.prompts.read`, `subscription.read`, `payments.read`, `usage.read`, `notifications.read`: role tenant read.
+- `ai.jobs.manage`, `ai.prompts.manage`, `subscription.manage`, `usage.adjust`: `OWNER`, `SCHOOL_ADMIN`
+- `plans.manage`: `SUPER_ADMIN`
 
 ### Tenant Sekolah
 
@@ -335,6 +357,65 @@ Endpoint dokumen selalu memakai `activeSchoolId` dari token. `schoolId` dari bod
 - `POST /documents/:id/relations`
 - `PATCH /documents/:id/relations/reorder`
 - `DELETE /documents/:id/relations/:relationId`
+
+### Billing, AI, dan Notifications
+
+Endpoint Phase 5 selalu memakai `activeSchoolId` dari token/session. Field `schoolId` dari body/query diabaikan sebagai sumber tenant.
+
+- `GET /subscription-plans`
+- `POST /subscription-plans` (`SUPER_ADMIN`)
+- `PATCH /subscription-plans/:id` (`SUPER_ADMIN`)
+- `DELETE /subscription-plans/:id` (`SUPER_ADMIN`)
+- `GET /subscription`
+- `POST /subscription/checkout`
+- `POST /subscription/change-plan`
+- `POST /subscription/cancel`
+- `POST /subscription/reactivate`
+- `GET /subscription/history`
+- `GET /payments`
+- `GET /payments/:id`
+- `POST /payments/:id/cancel`
+- `POST /webhooks/payments/:provider`
+- `GET /usage`
+- `POST /usage/adjustments`
+- `GET /billing/subscription` (alias kompatibilitas)
+- `POST /billing/subscription/checkout` (alias kompatibilitas)
+- `GET /billing/payments` (alias kompatibilitas)
+- `GET /billing/quota`
+- `POST /ai/generations`
+- `GET /ai/generations`
+- `GET /ai/generations/:id`
+- `POST /ai/generations/:id/cancel`
+- `POST /ai/generations/:id/apply`
+- `POST /documents/:id/ai/improve`
+- `POST /documents/:id/ai/summarize`
+- `POST /documents/:id/ai/review-suggestions`
+- `POST /ai/prompt-templates`
+- `GET /ai/prompt-templates`
+- `GET /ai/prompt-templates/:id`
+- `PATCH /ai/prompt-templates/:id`
+- `POST /ai/prompt-templates/:id/activate`
+- `POST /ai/prompt-templates/:id/deactivate`
+- `GET /ai/jobs` dan `GET /ai/jobs/:id` (alias kompatibilitas)
+- `GET /notifications`
+- `GET /notifications/:id`
+- `GET /notifications/unread-count`
+- `PATCH /notifications/:id/read`
+- `POST /notifications/read-all`
+- `DELETE /notifications/:id`
+- `PATCH /notifications/:id/archive`
+
+Catatan operasional:
+
+- Provider AI default development/test adalah `MOCK`; `OPENAI_COMPATIBLE` tersedia via abstraction tanpa panggilan nyata pada test.
+- Interface AI provider mencakup `generateText`, `generateStructuredObject`, `healthCheck`, dan `estimateUsage`. Output terstruktur divalidasi Zod.
+- API key AI, webhook secret, token pembayaran, credential provider, dan raw provider payload tidak disimpan di database, audit, log, atau response publik.
+- Provider pembayaran default `MOCK`; `MANUAL` tersedia untuk alur pembayaran manual.
+- Webhook pembayaran memakai signature validation, event idempotency, dan tidak menyimpan raw payload sensitif.
+- Sekolah tanpa subscription efektif memakai paket `FREE`. Paket seed utama: `FREE`, `TEACHER_PRO`, `SCHOOL`, `SCHOOL_PLUS`, `ENTERPRISE`.
+- Kuota AI dikonsumsi lewat `UsageLedger` hanya setelah provider sukses. Gagal sebelum provider dipanggil tidak mengurangi kuota.
+- Retry dengan `idempotencyKey` sama tidak membuat debit ganda.
+- Hasil AI tidak otomatis menimpa dokumen `APPROVED`; apply ke dokumen approved ditolak.
 
 Tipe dokumen: `CP`, `ACP`, `TP`, `ATP`, `PROTA`, `PROSEM`, `RPP`, `MODUL`, `KKTP`, `ASESMEN`, `JURNAL_MENGAJAR`, `DAFTAR_HADIR`, `REMEDIAL`, `PENGAYAAN`, `ANALISIS_MINGGU_EFEKTIF`, `JADWAL_MENGAJAR`, `CATATAN_PERKEMBANGAN`.
 
@@ -519,6 +600,6 @@ Endpoint list mendukung:
 - `entityId`
 - `actorId`
 
-## Batasan Phase 4
+## Batasan Saat Ini
 
-Belum mencakup AI Assistant, pembayaran, binary upload streaming, integrasi frontend, email, notifikasi eksternal, dan deployment production.
+Belum mencakup binary upload streaming, integrasi frontend, email/notifikasi eksternal, payment gateway nyata, OpenAI call nyata pada test, dan deployment production.

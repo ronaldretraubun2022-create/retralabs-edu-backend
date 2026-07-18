@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: RetraLabs Edu Backend API
-  version: 0.4.0
-  description: Backend Phase 4 API untuk authentication, RBAC, tenant sekolah, master data, kurikulum, approval lanjutan, versioning, file metadata, audit, dan export.
+  version: 0.5.0
+  description: Backend Phase 5 API untuk authentication, RBAC, tenant sekolah, kurikulum, approval, versioning, audit, export, AI, billing, kuota, pembayaran mock, dan notifikasi internal.
 servers:
   - url: http://localhost:3000/api/v1
 security:
@@ -18,6 +18,9 @@ tags:
   - name: Attachments
   - name: Exports
   - name: Audit
+  - name: Billing
+  - name: AI
+  - name: Notifications
 paths:
   /health:
     get:
@@ -965,6 +968,480 @@ paths:
       responses:
         '200':
           description: Relasi dihapus.
+  /subscription-plans:
+    get:
+      tags: [Billing]
+      summary: Daftar paket langganan.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paket langganan.
+    post:
+      tags: [Billing]
+      summary: Buat paket langganan. SUPER_ADMIN only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSubscriptionPlanRequest'
+      responses:
+        '201':
+          description: Paket dibuat.
+  /subscription-plans/{id}:
+    get:
+      tags: [Billing]
+      summary: Detail paket langganan.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Paket langganan.
+    patch:
+      tags: [Billing]
+      summary: Update paket langganan. SUPER_ADMIN only.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSubscriptionPlanRequest'
+      responses:
+        '200':
+          description: Paket diupdate.
+    delete:
+      tags: [Billing]
+      summary: Nonaktifkan paket langganan. SUPER_ADMIN only.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Paket dinonaktifkan.
+  /subscription:
+    get:
+      tags: [Billing]
+      summary: Subscription aktif tenant dari activeSchoolId.
+      responses:
+        '200':
+          description: Subscription aktif atau paket FREE efektif.
+  /subscription/checkout:
+    post:
+      tags: [Billing]
+      summary: Buat checkout payment untuk paket aktif tenant.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutSubscriptionRequest'
+      responses:
+        '201':
+          description: Payment transaction PENDING.
+  /subscription/change-plan:
+    post:
+      tags: [Billing]
+      summary: Ganti plan subscription sekolah dan catat audit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePlanRequest'
+      responses:
+        '200':
+          description: Subscription berpindah plan.
+  /subscription/cancel:
+    post:
+      tags: [Billing]
+      summary: Cancel subscription sekolah dan catat audit.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelSubscriptionRequest'
+      responses:
+        '200':
+          description: Subscription cancelled.
+  /subscription/reactivate:
+    post:
+      tags: [Billing]
+      summary: Reactivate subscription cancelled/suspended/expired.
+      responses:
+        '200':
+          description: Subscription reactivated.
+  /subscription/history:
+    get:
+      tags: [Billing]
+      summary: Riwayat subscription sekolah aktif.
+      responses:
+        '200':
+          description: Subscription history.
+  /payments:
+    get:
+      tags: [Billing]
+      summary: Daftar pembayaran tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Payment history tenant.
+  /payments/{id}:
+    get:
+      tags: [Billing]
+      summary: Detail payment transaction tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Payment transaction.
+  /payments/{id}/cancel:
+    post:
+      tags: [Billing]
+      summary: Cancel payment transaction melalui provider abstraction.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Payment cancelled.
+  /webhooks/payments/{provider}:
+    post:
+      tags: [Billing]
+      security: []
+      summary: Payment webhook dengan signature validation dan event idempotency.
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [mock, manual]
+        - name: x-payment-signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentWebhookRequest'
+      responses:
+        '200':
+          description: Webhook diterima atau duplicate event diabaikan.
+        '401':
+          description: Signature tidak valid.
+  /billing/subscription:
+    get:
+      tags: [Billing]
+      summary: Alias kompatibilitas untuk /subscription.
+      responses:
+        '200':
+          description: Subscription aktif atau paket FREE efektif.
+  /billing/subscription/checkout:
+    post:
+      tags: [Billing]
+      summary: Alias kompatibilitas untuk /subscription/checkout.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutSubscriptionRequest'
+      responses:
+        '201':
+          description: Payment transaction PENDING.
+  /billing/payments:
+    get:
+      tags: [Billing]
+      summary: Alias kompatibilitas daftar pembayaran tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Payment history tenant.
+  /billing/quota:
+    get:
+      tags: [Billing]
+      summary: Snapshot kuota AI tenant aktif.
+      responses:
+        '200':
+          description: Limit, usage, dan remaining per quota type.
+  /usage:
+    get:
+      tags: [Billing]
+      summary: Usage ledger append-only tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Usage ledger tenant aktif.
+  /usage/adjustments:
+    post:
+      tags: [Billing]
+      summary: Buat credit/adjustment usage ledger.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UsageAdjustmentRequest'
+      responses:
+        '201':
+          description: Usage ledger adjustment dibuat.
+  /ai/generations:
+    post:
+      tags: [AI]
+      summary: Buat AI generation job untuk fitur kurikulum RetraLabs Edu.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAiGenerationRequest'
+      responses:
+        '201':
+          description: AI job COMPLETED.
+        '402':
+          description: Subscription atau kuota tidak tersedia.
+    get:
+      tags: [AI]
+      summary: Daftar AI generation job tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: AI jobs.
+  /ai/generations/{id}:
+    get:
+      tags: [AI]
+      summary: Detail AI generation job tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: AI job detail.
+  /ai/generations/{id}/cancel:
+    post:
+      tags: [AI]
+      summary: Cancel AI job yang belum selesai.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: AI job cancelled.
+  /ai/generations/{id}/apply:
+    post:
+      tags: [AI]
+      summary: Apply hasil AI ke dokumen non-APPROVED dengan optimistic locking.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplyAiGenerationRequest'
+      responses:
+        '200':
+          description: Hasil AI diterapkan ke dokumen.
+        '409':
+          description: Dokumen APPROVED tidak ditimpa.
+  /documents/{id}/ai/improve:
+    post:
+      tags: [AI]
+      summary: Improve dokumen kurikulum melalui AI.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentAiActionRequest'
+      responses:
+        '201':
+          description: AI improve job COMPLETED.
+  /documents/{id}/ai/summarize:
+    post:
+      tags: [AI]
+      summary: Summarize dokumen kurikulum melalui AI.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentAiActionRequest'
+      responses:
+        '201':
+          description: AI summarize job COMPLETED.
+  /documents/{id}/ai/review-suggestions:
+    post:
+      tags: [AI]
+      summary: Generate review suggestions untuk dokumen kurikulum.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentAiActionRequest'
+      responses:
+        '201':
+          description: AI review suggestions job COMPLETED.
+  /ai/prompt-templates:
+    post:
+      tags: [AI]
+      summary: Buat prompt template AI. Tenant admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAiPromptTemplateRequest'
+      responses:
+        '201':
+          description: Prompt template dibuat.
+    get:
+      tags: [AI]
+      summary: Daftar prompt template AI.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Prompt template list.
+  /ai/prompt-templates/{id}:
+    get:
+      tags: [AI]
+      summary: Detail prompt template AI.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Prompt template.
+    patch:
+      tags: [AI]
+      summary: Update prompt template AI. Tenant admin only.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAiPromptTemplateRequest'
+      responses:
+        '200':
+          description: Prompt template diupdate.
+  /ai/prompt-templates/{id}/activate:
+    post:
+      tags: [AI]
+      summary: Aktifkan prompt template dan nonaktifkan versi lain untuk code/feature yang sama.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Prompt template aktif.
+  /ai/prompt-templates/{id}/deactivate:
+    post:
+      tags: [AI]
+      summary: Nonaktifkan prompt template.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Prompt template nonaktif.
+  /ai/jobs:
+    get:
+      tags: [AI]
+      summary: Alias kompatibilitas daftar AI generation job.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: AI jobs.
+  /ai/jobs/{id}:
+    get:
+      tags: [AI]
+      summary: Alias kompatibilitas detail AI generation job.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: AI job detail.
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: Daftar notifikasi internal tenant aktif.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Notifikasi internal.
+  /notifications/unread-count:
+    get:
+      tags: [Notifications]
+      summary: Jumlah notifikasi unread milik user login di activeSchoolId.
+      responses:
+        '200':
+          description: Unread count.
+  /notifications/{id}/read:
+    patch:
+      tags: [Notifications]
+      summary: Tandai notifikasi sebagai READ.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Notifikasi dibaca.
+  /notifications/read-all:
+    post:
+      tags: [Notifications]
+      summary: Tandai semua notifikasi milik user login di activeSchoolId sebagai READ.
+      responses:
+        '200':
+          description: Semua notifikasi dibaca.
+  /notifications/{id}:
+    get:
+      tags: [Notifications]
+      summary: Detail notifikasi milik user login di activeSchoolId.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Notifikasi.
+    delete:
+      tags: [Notifications]
+      summary: Soft delete notifikasi milik user login di activeSchoolId.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Notifikasi dihapus.
+  /notifications/{id}/archive:
+    patch:
+      tags: [Notifications]
+      summary: Archive notifikasi.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Notifikasi diarsipkan.
 components:
   securitySchemes:
     bearerAuth:
@@ -1278,3 +1755,187 @@ components:
       properties:
         format:
           $ref: '#/components/schemas/DocumentExportFormat'
+    CreateSubscriptionPlanRequest:
+      type: object
+      required: [code, name, price, aiUnits, storageBytes, features]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: number
+          format: decimal
+          minimum: 0
+        priceCents:
+          type: integer
+          minimum: 0
+          description: Compatibility amount in cents.
+        currency:
+          type: string
+          default: IDR
+        billingInterval:
+          type: string
+          enum: [MONTHLY, YEARLY]
+        maxUsers:
+          type: integer
+          nullable: true
+        maxSchools:
+          type: integer
+          nullable: true
+        aiUnits:
+          type: integer
+          minimum: 0
+        storageBytes:
+          type: integer
+          minimum: 0
+        features:
+          type: object
+          additionalProperties: true
+        isActive:
+          type: boolean
+          default: true
+    UpdateSubscriptionPlanRequest:
+      allOf:
+        - $ref: '#/components/schemas/CreateSubscriptionPlanRequest'
+    CheckoutSubscriptionRequest:
+      type: object
+      required: [planId]
+      properties:
+        planId:
+          type: string
+          format: uuid
+        provider:
+          type: string
+          enum: [MOCK, MANUAL]
+          default: MOCK
+    ChangePlanRequest:
+      type: object
+      required: [planId]
+      properties:
+        planId:
+          type: string
+          format: uuid
+    CancelSubscriptionRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+    PaymentWebhookRequest:
+      type: object
+      required: [eventId, type, invoiceNumber, amount]
+      properties:
+        eventId:
+          type: string
+        type:
+          type: string
+          enum: [payment.paid, payment.failed, payment.expired, payment.cancelled]
+        invoiceNumber:
+          type: string
+        amount:
+          type: number
+          format: decimal
+        currency:
+          type: string
+          default: IDR
+        metadata:
+          type: object
+          additionalProperties: true
+    UsageAdjustmentRequest:
+      type: object
+      required: [category, feature, units, direction, idempotencyKey, metadata]
+      properties:
+        category:
+          type: string
+          enum: [AI, STORAGE, EXPORT, USERS, DOCUMENTS]
+        feature:
+          type: string
+        units:
+          type: integer
+          minimum: 0
+        direction:
+          type: string
+          enum: [CREDIT, ADJUSTMENT]
+        idempotencyKey:
+          type: string
+        metadata:
+          type: object
+          additionalProperties: true
+    AiFeature:
+      type: string
+      enum:
+        - CLEAN_TRANSCRIPT
+        - GENERATE_CP
+        - GENERATE_TP
+        - GENERATE_ATP
+        - GENERATE_PROTA
+        - GENERATE_PROSEM
+        - GENERATE_RPP
+        - GENERATE_MODUL
+        - GENERATE_KKTP
+        - GENERATE_ASSESSMENT
+        - IMPROVE_DOCUMENT
+        - SUMMARIZE_DOCUMENT
+        - GENERATE_REVIEW_SUGGESTIONS
+        - NEWS_GENERATION
+        - AUDIO_TRANSCRIPTION
+        - IMAGE_GENERATION
+    CreateAiGenerationRequest:
+      type: object
+      required: [feature, input]
+      properties:
+        feature:
+          $ref: '#/components/schemas/AiFeature'
+        documentId:
+          type: string
+          format: uuid
+        promptTemplateId:
+          type: string
+          format: uuid
+        input:
+          type: object
+          additionalProperties: true
+        idempotencyKey:
+          type: string
+    ApplyAiGenerationRequest:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+    DocumentAiActionRequest:
+      type: object
+      properties:
+        instruction:
+          type: string
+        idempotencyKey:
+          type: string
+    CreateAiPromptTemplateRequest:
+      type: object
+      required: [code, name, feature, version, systemPrompt, userPromptTemplate, outputSchema]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+        feature:
+          $ref: '#/components/schemas/AiFeature'
+        version:
+          type: integer
+          minimum: 1
+        systemPrompt:
+          type: string
+        userPromptTemplate:
+          type: string
+        outputSchema:
+          type: object
+          additionalProperties: true
+        isActive:
+          type: boolean
+          default: false
+    UpdateAiPromptTemplateRequest:
+      allOf:
+        - $ref: '#/components/schemas/CreateAiPromptTemplateRequest'

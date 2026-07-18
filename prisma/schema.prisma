@@ -157,6 +157,119 @@ enum FileStorageProvider {
   LOCAL
 }
 
+enum AiProvider {
+  MOCK
+  OPENAI
+  OPENAI_COMPATIBLE
+}
+
+enum AiRequestType {
+  CLEAN_TRANSCRIPT
+  GENERATE_CP
+  GENERATE_TP
+  GENERATE_ATP
+  GENERATE_PROTA
+  GENERATE_PROSEM
+  GENERATE_RPP
+  GENERATE_MODUL
+  GENERATE_KKTP
+  GENERATE_ASSESSMENT
+  IMPROVE_DOCUMENT
+  SUMMARIZE_DOCUMENT
+  GENERATE_REVIEW_SUGGESTIONS
+  NEWS_GENERATION
+  AUDIO_TRANSCRIPTION
+  IMAGE_GENERATION
+}
+
+enum AiRequestStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+  APPLIED
+}
+
+enum SubscriptionPlanStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum BillingInterval {
+  MONTHLY
+  YEARLY
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+  SUSPENDED
+}
+
+enum PaymentProvider {
+  MOCK
+  MANUAL
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+  CANCELLED
+  REFUNDED
+}
+
+enum QuotaUsageType {
+  AI_UNIT
+  AI_NEWS
+  AI_TRANSCRIPTION_MINUTE
+  AI_IMAGE
+}
+
+enum UsageCategory {
+  AI
+  STORAGE
+  EXPORT
+  USERS
+  DOCUMENTS
+}
+
+enum UsageDirection {
+  DEBIT
+  CREDIT
+  ADJUSTMENT
+}
+
+enum NotificationType {
+  DOCUMENT_REVIEW_REQUESTED
+  DOCUMENT_APPROVED
+  DOCUMENT_REVISION_REQUESTED
+  COMMENT_CREATED
+  SUBSCRIPTION_ACTIVATED
+  SUBSCRIPTION_EXPIRING
+  PAYMENT_FAILED
+  SYSTEM
+  AI_JOB_COMPLETED
+  AI_JOB_FAILED
+  PAYMENT_PENDING
+  PAYMENT_PAID
+  QUOTA_LOW
+  QUOTA_EXHAUSTED
+  SUBSCRIPTION_CHANGED
+}
+
+enum NotificationStatus {
+  UNREAD
+  READ
+  ARCHIVED
+}
+
 model School {
   id                      String         @id @default(uuid()) @db.Uuid
   code                    String         @unique
@@ -195,6 +308,12 @@ model School {
   approvalRequests    DocumentApprovalRequest[]
   approvalDecisions   DocumentApprovalDecisionRecord[]
   auditLogs           AuditLog[]
+  aiGenerationJobs    AiGenerationJob[]
+  subscriptions       SchoolSubscription[]
+  paymentTransactions PaymentTransaction[]
+  quotaLedgers        QuotaLedger[]
+  usageLedgers        UsageLedger[]
+  notifications       InternalNotification[]
 
   @@index([educationLevel])
   @@index([deletedAt])
@@ -235,6 +354,11 @@ model User {
   documentCommentsAuthored    DocumentComment[]                @relation("DocumentCommentAuthor")
   documentCommentsResolved    DocumentComment[]                @relation("DocumentCommentResolvedBy")
   auditLogs                   AuditLog[]                       @relation("AuditActor")
+  aiGenerationJobsRequested   AiGenerationJob[]                @relation("AiGenerationRequestedBy")
+  aiGenerationJobsApplied     AiGenerationJob[]                @relation("AiGenerationAppliedBy")
+  quotaLedgersUsed            QuotaLedger[]                    @relation("QuotaLedgerActor")
+  usageLedgersUsed            UsageLedger[]                    @relation("UsageLedgerActor")
+  notificationsReceived       InternalNotification[]           @relation("InternalNotificationRecipient")
 
   @@index([status, deletedAt])
   @@map("users")
@@ -462,6 +586,7 @@ model CurriculumDocument {
   approvalRequests  DocumentApprovalRequest[]
   approvalDecisions DocumentApprovalDecisionRecord[]
   comments          DocumentComment[]
+  aiGenerationJobs  AiGenerationJob[]
 
   @@unique([schoolId, code])
   @@unique([schoolId, documentType, subjectId, phase, sequenceNumber])
@@ -728,4 +853,257 @@ model DocumentStatusHistory {
   @@index([documentId, createdAt])
   @@index([changedById])
   @@map("document_status_histories")
+}
+
+model SubscriptionPlan {
+  id                          String                 @id @default(uuid()) @db.Uuid
+  code                        String                 @unique
+  name                        String
+  description                 String?
+  status                      SubscriptionPlanStatus @default(ACTIVE)
+  priceCents                  Int
+  price                       Decimal                @default(0) @db.Decimal(14, 2)
+  currency                    String                 @default("IDR")
+  billingInterval             BillingInterval        @default(MONTHLY)
+  aiNewsQuota                 Int
+  aiTranscriptionMinutesQuota Int
+  aiImageQuota                Int
+  maxUsers                    Int?
+  maxSchools                  Int?
+  aiUnits                     Int                    @default(0)
+  storageBytes                Decimal                @default(0) @db.Decimal(20, 0)
+  features                    Json                   @default("{}")
+  isActive                    Boolean                @default(true)
+  createdAt                   DateTime               @default(now())
+  updatedAt                   DateTime               @updatedAt
+  deletedAt                   DateTime?
+
+  subscriptions       SchoolSubscription[]
+  paymentTransactions PaymentTransaction[]
+
+  @@index([status, deletedAt])
+  @@index([isActive, deletedAt])
+  @@index([priceCents])
+  @@map("subscription_plans")
+}
+
+model SchoolSubscription {
+  id                      String             @id @default(uuid()) @db.Uuid
+  schoolId                String             @db.Uuid
+  planId                  String             @db.Uuid
+  status                  SubscriptionStatus @default(TRIAL)
+  currentPeriodStart      DateTime
+  currentPeriodEnd        DateTime
+  trialEndsAt             DateTime?
+  cancelAtPeriodEnd       Boolean            @default(false)
+  cancelledAt             DateTime?
+  provider                PaymentProvider    @default(MOCK)
+  providerCustomerRef     String?
+  providerSubscriptionRef String?
+  metadata                Json               @default("{}")
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+
+  school              School               @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  plan                SubscriptionPlan     @relation(fields: [planId], references: [id], onDelete: Restrict)
+  paymentTransactions PaymentTransaction[]
+  quotaLedgers        QuotaLedger[]
+  usageLedgers        UsageLedger[]
+
+  @@index([schoolId, status])
+  @@index([planId])
+  @@index([currentPeriodEnd])
+  @@map("school_subscriptions")
+}
+
+model PaymentTransaction {
+  id                String          @id @default(uuid()) @db.Uuid
+  schoolId          String          @db.Uuid
+  subscriptionId    String?         @db.Uuid
+  planId            String          @db.Uuid
+  provider          PaymentProvider @default(MOCK)
+  status            PaymentStatus   @default(PENDING)
+  amountCents       Int
+  amount            Decimal         @default(0) @db.Decimal(14, 2)
+  currency          String          @default("IDR")
+  invoiceNumber     String          @unique
+  externalReference String?
+  checkoutUrl       String?
+  expiresAt         DateTime?
+  paidAt            DateTime?
+  failedAt          DateTime?
+  metadata          Json            @default("{}")
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  school       School              @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  subscription SchoolSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  plan         SubscriptionPlan    @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  webhookEvents PaymentWebhookEvent[]
+
+  @@index([schoolId, status, createdAt])
+  @@index([subscriptionId])
+  @@index([planId])
+  @@index([externalReference])
+  @@map("payment_transactions")
+}
+
+model QuotaLedger {
+  id             String         @id @default(uuid()) @db.Uuid
+  schoolId       String         @db.Uuid
+  subscriptionId String?        @db.Uuid
+  usageType      QuotaUsageType
+  amount         Int
+  periodStart    DateTime
+  periodEnd      DateTime
+  sourceType     String
+  sourceId       String?        @db.Uuid
+  actorId        String?        @db.Uuid
+  metadata       Json           @default("{}")
+  createdAt      DateTime       @default(now())
+
+  school       School              @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  subscription SchoolSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  actor        User?               @relation("QuotaLedgerActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, usageType, periodStart, periodEnd])
+  @@index([subscriptionId])
+  @@index([actorId])
+  @@index([sourceType, sourceId])
+  @@map("quota_ledgers")
+}
+
+model AiGenerationJob {
+  id                String          @id @default(uuid()) @db.Uuid
+  schoolId          String          @db.Uuid
+  requestedById     String?         @db.Uuid
+  documentId        String?         @db.Uuid
+  promptTemplateId  String?         @db.Uuid
+  provider          AiProvider      @default(MOCK)
+  requestType       AiRequestType
+  status            AiRequestStatus @default(QUEUED)
+  prompt            String
+  input             Json            @default("{}")
+  output            Json?
+  usageUnits        Int             @default(0)
+  model             String?
+  externalRequestId String?
+  quotaUsageType    QuotaUsageType
+  quotaAmount       Int
+  idempotencyKey    String?
+  appliedAt         DateTime?
+  appliedById       String?         @db.Uuid
+  cancelledAt       DateTime?
+  errorMessage      String?
+  startedAt         DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  school      School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  requestedBy User?  @relation("AiGenerationRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  document    CurriculumDocument? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  promptTemplate AiPromptTemplate? @relation(fields: [promptTemplateId], references: [id], onDelete: SetNull)
+  appliedBy   User?  @relation("AiGenerationAppliedBy", fields: [appliedById], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, requestType, status, createdAt])
+  @@index([requestedById])
+  @@index([documentId])
+  @@index([promptTemplateId])
+  @@index([externalRequestId])
+  @@unique([schoolId, idempotencyKey])
+  @@map("ai_generation_jobs")
+}
+
+model InternalNotification {
+  id              String             @id @default(uuid()) @db.Uuid
+  schoolId        String             @db.Uuid
+  recipientUserId String?            @db.Uuid
+  type            NotificationType
+  status          NotificationStatus @default(UNREAD)
+  title           String
+  body            String
+  actionUrl       String?
+  metadata        Json               @default("{}")
+  readAt          DateTime?
+  archivedAt      DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  school    School @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  recipient User?  @relation("InternalNotificationRecipient", fields: [recipientUserId], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, status, createdAt])
+  @@index([recipientUserId, status, createdAt])
+  @@index([type, createdAt])
+  @@map("internal_notifications")
+}
+
+model AiPromptTemplate {
+  id                 String        @id @default(uuid()) @db.Uuid
+  code               String
+  name               String
+  feature            AiRequestType
+  version            Int
+  systemPrompt       String
+  userPromptTemplate String
+  outputSchema       Json          @default("{}")
+  isActive           Boolean       @default(false)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  deletedAt          DateTime?
+
+  aiGenerationJobs AiGenerationJob[]
+
+  @@unique([code, version])
+  @@index([code, feature, isActive])
+  @@map("ai_prompt_templates")
+}
+
+model UsageLedger {
+  id              String         @id @default(uuid()) @db.Uuid
+  schoolId        String         @db.Uuid
+  userId          String?        @db.Uuid
+  subscriptionId  String?        @db.Uuid
+  category        UsageCategory
+  feature         String
+  units           Int
+  direction       UsageDirection
+  referenceType   String
+  referenceId     String?        @db.Uuid
+  idempotencyKey  String
+  metadata        Json           @default("{}")
+  createdAt       DateTime       @default(now())
+
+  school       School              @relation(fields: [schoolId], references: [id], onDelete: Restrict)
+  user         User?               @relation("UsageLedgerActor", fields: [userId], references: [id], onDelete: SetNull)
+  subscription SchoolSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@unique([schoolId, idempotencyKey])
+  @@index([schoolId, category, feature, createdAt])
+  @@index([subscriptionId])
+  @@index([userId])
+  @@index([referenceType, referenceId])
+  @@map("usage_ledgers")
+}
+
+model PaymentWebhookEvent {
+  id                   String          @id @default(uuid()) @db.Uuid
+  provider             PaymentProvider
+  eventId              String
+  paymentTransactionId String?         @db.Uuid
+  status               String
+  eventType            String
+  receivedAt           DateTime        @default(now())
+  processedAt          DateTime?
+  metadata             Json            @default("{}")
+
+  paymentTransaction PaymentTransaction? @relation(fields: [paymentTransactionId], references: [id], onDelete: SetNull)
+
+  @@unique([provider, eventId])
+  @@index([paymentTransactionId])
+  @@index([provider, receivedAt])
+  @@map("payment_webhook_events")
 }

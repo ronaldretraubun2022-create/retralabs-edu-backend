@@ -18,6 +18,7 @@ import {
   membershipReadRoles,
   membershipWriteRoles,
 } from '../auth/roles.js';
+import { assertMaxUsers } from '../billing/feature-gate.js';
 
 const userSelect = {
   id: true,
@@ -50,6 +51,7 @@ export const membershipRoutes = async (app: FastifyInstance) => {
         where: { userId: body.userId, schoolId },
       });
       if (existing?.deletedAt) {
+        await assertMaxUsers(schoolId);
         const restored = await prisma.schoolMembership.update({
           where: { id: existing.id },
           data: { role: body.role, status: RecordStatus.ACTIVE, deletedAt: null },
@@ -59,6 +61,7 @@ export const membershipRoutes = async (app: FastifyInstance) => {
       }
       if (existing) throw conflict('User sudah memiliki membership di sekolah ini.');
 
+      await assertMaxUsers(schoolId);
       const created = await prisma.schoolMembership.create({
         data: { userId: body.userId, schoolId, role: body.role },
         include: membershipInclude,
@@ -118,6 +121,9 @@ export const membershipRoutes = async (app: FastifyInstance) => {
         where: { id, schoolId, deletedAt: null },
       });
       if (!membership) throw notFound('Membership tidak ditemukan.');
+      if (body.status === RecordStatus.ACTIVE && membership.status !== RecordStatus.ACTIVE) {
+        await assertMaxUsers(schoolId);
+      }
 
       const updated = await prisma.schoolMembership.update({
         where: { id },

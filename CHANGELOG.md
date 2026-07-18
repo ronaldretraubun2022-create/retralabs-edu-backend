@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 - 2026-07-18
+
+- Menambahkan model final `CurriculumDocument`, `DocumentRelation`, dan `DocumentStatusHistory` untuk API kurikulum dan perangkat ajar.
+- Menambahkan enum `DocumentType`, `DocumentWorkflowStatus`, dan `DocumentRelationType`.
+- Menambahkan endpoint `/api/v1/documents` untuk CRUD, restore, submit review, request revision, approval, archive, sumber, turunan, dan reorder relasi.
+- Menambahkan generator kode `{TYPE}-{SUBJECT_CODE}-{PHASE}-{NUMBER}` berbasis transaksi.
+- Menambahkan validasi workflow CP sampai Asesmen, ATP multi-TP, relasi UUID internal, tenant isolation, dan metadata konsisten.
+- Menambahkan validasi jadwal mengajar agar tidak bentrok guru, kelas, ruang, hari, dan waktu.
+- Menambahkan seed idempotent CP, ACP, TP, ATP, PROTA, PROSEM, RPP, MODUL, KKTP, dan ASESMEN untuk sekolah SMK seed.
+- Menambahkan test Phase 3 untuk generator kode, uniqueness, workflow, relasi, reorder, filter, review, approval, read-only, delete parent block, jadwal bentrok, soft delete, dan regresi Phase 1/2.
+
 ## 0.2.0 - 2026-07-18
 
 - Menambahkan authentication email/password dengan password hash Argon2id dan token access/refresh.

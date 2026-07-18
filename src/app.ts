@@ -13,6 +13,7 @@ import { subjectRoutes } from './modules/subjects/subjects.routes.js';
 import { classroomRoutes } from './modules/classrooms/classrooms.routes.js';
 import { academicYearRoutes } from './modules/academic-years/academic-years.routes.js';
 import { semesterRoutes } from './modules/semesters/semesters.routes.js';
+import { documentRoutes } from './modules/documents/documents.routes.js';
 
 export const buildApp = async () => {
   const app = Fastify({
@@ -39,6 +40,7 @@ export const buildApp = async () => {
       await api.register(classroomRoutes);
       await api.register(academicYearRoutes);
       await api.register(semesterRoutes);
+      await api.register(documentRoutes);
     },
     { prefix: env.API_PREFIX },
   );

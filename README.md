@@ -50,6 +50,17 @@ AI_PROVIDER_API_KEY=
 AI_PROVIDER_TIMEOUT_MS=30000
 PAYMENT_PROVIDER=mock
 PAYMENT_WEBHOOK_SECRET=change-before-production-payment-webhook-secret
+LICENSE_KEY_PEPPER=change-before-production-license-key-pepper-min-32-chars
+LICENSE_TOKEN_SECRET=change-before-production-license-token-secret-min-32-chars
+LICENSE_TOKEN_ISSUER=retralabs-edu
+LICENSE_TOKEN_AUDIENCE=retralabs-edu-client
+LICENSE_TOKEN_TTL_SECONDS=86400
+LICENSE_VALIDATION_INTERVAL_HOURS=24
+LICENSE_OFFLINE_GRACE_DAYS=7
+LICENSE_MAX_ACTIVATION_ATTEMPTS=5
+LICENSE_RATE_LIMIT_WINDOW_MS=900000
+LICENSE_RATE_LIMIT_MAX=30
+LICENSE_DEFAULT_ACTIVATION_LIMIT=3
 SEED_OWNER_EMAIL=owner@example.test
 SEED_OWNER_PASSWORD=change-before-production-owner-password
 SEED_ADMIN_PASSWORD=change-before-production-admin-password
@@ -158,6 +169,9 @@ prisma/
 - `AiPromptTemplate`: versi prompt AI per fitur kurikulum dengan output schema.
 - `AiGenerationJob`: job AI tenant untuk transcript cleaning, generate CP/TP/ATP/PROTA/PROSEM/RPP/MODUL/KKTP/assessment, improve/summarize dokumen, dan review suggestions.
 - `InternalNotification`: notifikasi internal tenant/user.
+- `License`: sumber kebenaran lisensi RetraLabs Edu v2.1.0; menyimpan hash key, prefix administratif, paket, sekolah, limit aktivasi, status, expiry, dan metadata tanpa raw license key.
+- `LicenseActivation`: aktivasi perangkat per lisensi; menyimpan hash device id, status aktivasi, app/platform, hash IP, dan user agent ringkas.
+- `LicenseAuditLog`: audit append-only untuk create, activate, validate, refresh, deactivate, expire, suspend, revoke, dan rejection.
 - `User`: akun login internal.
 - `SchoolMembership`: role user per sekolah.
 - `RefreshSession`: sesi refresh token yang disimpan sebagai hash.
@@ -503,6 +517,149 @@ Endpoint Phase 5 selalu memakai `activeSchoolId` dari token/session. Field `scho
 - `POST /notifications/read-all`
 - `DELETE /notifications/:id`
 - `PATCH /notifications/:id/archive`
+
+### Licensing v0.7.0
+
+Backend adalah sumber kebenaran lisensi untuk frontend RetraLabs Edu v2.1.0. Frontend hanya mengirim aktivasi, validasi, refresh, dan menampilkan status.
+
+Endpoint publik:
+
+- `POST /licenses/activate`
+- `POST /licenses/validate`
+- `POST /licenses/refresh`
+- `POST /licenses/deactivate`
+- `GET /licenses/current`
+- `GET /licenses/status`
+
+Endpoint admin `SUPER_ADMIN`:
+
+- `POST /admin/licenses`
+- `GET /admin/licenses`
+- `GET /admin/licenses/:id`
+- `PATCH /admin/licenses/:id`
+- `POST /admin/licenses/:id/suspend`
+- `POST /admin/licenses/:id/reactivate`
+- `POST /admin/licenses/:id/revoke`
+- `GET /admin/licenses/:id/activations`
+- `GET /admin/licenses/:id/audit-logs`
+
+Admin create mengembalikan full license key hanya sekali:
+
+```json
+{
+  "packageName": "SCHOOL_PLUS",
+  "schoolName": "SMK RetraLabs Merauke",
+  "ownerName": "Admin Sekolah",
+  "activationLimit": 3,
+  "maximumUsers": 250,
+  "expiresAt": "2027-07-19T00:00:00.000Z"
+}
+```
+
+Aktivasi perangkat:
+
+```json
+{
+  "licenseKey": "RLEDU-ABCD-EFGH-JKLM-NPQR",
+  "deviceId": "frontend-device-fingerprint",
+  "deviceName": "Chrome Windows",
+  "appVersion": "2.1.0",
+  "platform": "web",
+  "schoolProfile": {
+    "schoolName": "SMK RetraLabs Merauke"
+  }
+}
+```
+
+Response aktivasi berisi `license`, `activation`, `signedLicenseToken`, `serverTime`, `nextValidationAt`, dan `offlineGraceUntil`. Hash license key, hash device id, hash IP, secret, dan raw key tidak dikembalikan.
+
+Validasi:
+
+```json
+{
+  "signedLicenseToken": "eyJhbGciOiJIUzI1NiIs...",
+  "deviceId": "frontend-device-fingerprint",
+  "appVersion": "2.1.0"
+}
+```
+
+Response validasi:
+
+```json
+{
+  "valid": true,
+  "status": "active",
+  "packageName": "SCHOOL_PLUS",
+  "school": {
+    "id": null,
+    "name": "SMK RetraLabs Merauke",
+    "ownerName": "Admin Sekolah"
+  },
+  "expiresAt": "2027-07-19T00:00:00.000Z",
+  "nextValidationAt": "2026-07-20T00:00:00.000Z",
+  "offlineGraceUntil": "2026-07-26T00:00:00.000Z",
+  "restrictions": {
+    "activationLimit": 3,
+    "activeDeviceCount": 1,
+    "maximumUsers": 250,
+    "offlineGraceDays": 7
+  },
+  "serverTime": "2026-07-19T00:00:00.000Z"
+}
+```
+
+Signed license token:
+
+- JWT HMAC-SHA256 memakai `LICENSE_TOKEN_SECRET`.
+- Validasi `issuer`, `audience`, `exp`, `tokenVersion`, signature, dan binding `deviceIdHash`.
+- Payload minimal: `licenseId`, `activationId`, `deviceIdHash`, `packageName`, `schoolId`, `status`, `issuedAt`, `expiresAt`, `validationDueAt`, `offlineGraceUntil`, `tokenVersion`.
+- Token tidak dapat dipakai untuk aktivasi perangkat lain karena refresh/validate/deactivate wajib membawa `deviceId` yang hash-nya sama dengan payload.
+
+Offline grace period:
+
+- Dihitung backend dari validasi server terakhir yang sukses.
+- `nextValidationAt` berasal dari `LICENSE_VALIDATION_INTERVAL_HOURS`.
+- `offlineGraceUntil` berasal dari `LICENSE_OFFLINE_GRACE_DAYS` atau override per lisensi.
+- Lisensi `expired`, `suspended`, `revoked`, dan `invalid` tidak mendapat grace baru.
+- Frontend wajib memakai `serverTime` sebagai referensi tampilan, bukan jam lokal sebagai sumber keputusan.
+
+Activation limit:
+
+- `activationLimit` diterapkan per lisensi.
+- Aktivasi device yang sama idempotent dan memperbarui `lastSeenAt`.
+- Device lama yang `deactivated` dapat diaktifkan ulang jika limit belum tercapai.
+- Transaksi serializable dan unique constraint `(licenseId, deviceIdHash)` mencegah double activation dan race condition.
+
+Error code lisensi:
+
+- `LICENSE_INVALID`
+- `LICENSE_EXPIRED`
+- `LICENSE_SUSPENDED`
+- `LICENSE_REVOKED`
+- `LICENSE_ACTIVATION_LIMIT_REACHED`
+- `LICENSE_DEVICE_MISMATCH`
+- `LICENSE_TOKEN_INVALID`
+- `LICENSE_TOKEN_EXPIRED`
+- `LICENSE_REFRESH_REQUIRED`
+- `LICENSE_ACTIVATION_NOT_FOUND`
+- `LICENSE_ALREADY_DEACTIVATED`
+- `LICENSE_RATE_LIMITED`
+
+Migration:
+
+```bash
+npm run prisma:generate
+npm run prisma:migrate
+```
+
+Seed development tidak membuat credential production dan tidak membuat license key production. Buat lisensi development lewat `POST /admin/licenses` dengan akun `SUPER_ADMIN`.
+
+Troubleshooting:
+
+- `LICENSE_INVALID`: format/checksum key salah atau hash tidak ditemukan.
+- `LICENSE_DEVICE_MISMATCH`: token dipakai pada device id berbeda.
+- `LICENSE_ACTIVATION_LIMIT_REACHED`: nonaktifkan device lama atau naikkan `activationLimit`.
+- `LICENSE_TOKEN_EXPIRED`: lakukan validasi ulang dengan license key atau refresh sebelum token kedaluwarsa.
 
 Catatan operasional:
 

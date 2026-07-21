@@ -64,6 +64,25 @@ const envSchema = z.object({
   AI_PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
   PAYMENT_PROVIDER: z.enum(['mock', 'manual']).default('mock'),
   PAYMENT_WEBHOOK_SECRET: z.string().default('dev-payment-webhook-secret-change-before-production'),
+  LICENSE_KEY_PEPPER: z.string().default('dev-license-key-pepper-change-before-production'),
+  LICENSE_TOKEN_SECRET: z.string().default('dev-license-token-secret-change-before-production'),
+  LICENSE_TOKEN_ISSUER: z.string().trim().min(1).default('retralabs-edu'),
+  LICENSE_TOKEN_AUDIENCE: z.string().trim().min(1).default('retralabs-edu-client'),
+  LICENSE_TOKEN_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(24 * 60 * 60),
+  LICENSE_VALIDATION_INTERVAL_HOURS: z.coerce.number().int().positive().default(24),
+  LICENSE_OFFLINE_GRACE_DAYS: z.coerce.number().int().nonnegative().default(7),
+  LICENSE_MAX_ACTIVATION_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  LICENSE_RATE_LIMIT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(15 * 60 * 1000),
+  LICENSE_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(30),
+  LICENSE_DEFAULT_ACTIVATION_LIMIT: z.coerce.number().int().positive().default(3),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -77,6 +96,8 @@ if (parsed.data.NODE_ENV === 'production') {
   const weakSecrets = [
     ['ACCESS_TOKEN_SECRET', parsed.data.ACCESS_TOKEN_SECRET],
     ['REFRESH_TOKEN_SECRET', parsed.data.REFRESH_TOKEN_SECRET],
+    ['LICENSE_KEY_PEPPER', parsed.data.LICENSE_KEY_PEPPER],
+    ['LICENSE_TOKEN_SECRET', parsed.data.LICENSE_TOKEN_SECRET],
   ].filter(
     ([, value]) => String(value).includes('change-before-production') || String(value).length < 32,
   );

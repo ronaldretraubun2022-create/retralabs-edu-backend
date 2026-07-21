@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0 - 2026-07-19
+
+- Menambahkan sistem lisensi terpusat untuk mendukung frontend RetraLabs Edu v2.1.0.
+- Menambahkan model `License`, `LicenseActivation`, dan `LicenseAuditLog` dengan hash license key, hash device id, limit aktivasi, status lifecycle, offline grace period, dan audit append-only.
+- Menambahkan generator license key format `RLEDU-XXXX-XXXX-XXXX-XXXX` berbasis random cryptographically secure, checksum, HMAC hash dengan pepper, prefix administratif, dan masking.
+- Menambahkan signed license token HMAC-SHA256 dengan issuer, audience, expiration, tokenVersion, dan binding perangkat.
+- Menambahkan endpoint publik `/licenses/activate`, `/licenses/validate`, `/licenses/refresh`, `/licenses/deactivate`, `/licenses/current`, dan `/licenses/status`.
+- Menambahkan endpoint admin `SUPER_ADMIN` `/admin/licenses/*` untuk create, list/filter/pagination, detail, update, suspend, reactivate, revoke, activation list, dan audit log list.
+- Menambahkan rate limit khusus endpoint lisensi, environment validation lisensi, redaction log untuk license key/token/device id, dan error code lisensi stabil.
+- Menambahkan migrasi `20260719070000_licensing_system_v0_7_0`.
+- Menambahkan test unit generator key, checksum, hashing, masking, signed token, token expiry, signature invalid, dan device mismatch.
+- Menaikkan versi backend ke `0.7.0`.
+
 ## 0.6.1 - 2026-07-19
 
 - Menambahkan `GET /api/v1/usage/summary` tenant-safe dari `activeSchoolId` token dengan ringkasan allocated, used, remaining, periodStart, dan periodEnd untuk AI dan storage.

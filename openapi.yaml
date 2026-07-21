@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: RetraLabs Edu Backend API
-  version: 0.6.1
-  description: Backend Phase 6A API untuk authentication, RBAC, tenant sekolah, kurikulum, approval, versioning, audit, export, AI, billing, kuota, notifikasi internal, dan dukungan integrasi frontend.
+  version: 0.7.0
+  description: Backend API untuk authentication, RBAC, tenant sekolah, kurikulum, approval, versioning, audit, export, AI, billing, kuota, notifikasi internal, dukungan integrasi frontend, dan sistem lisensi terpusat RetraLabs Edu v2.1.0.
 servers:
   - url: http://localhost:3000/api/v1
 security:
@@ -22,6 +22,7 @@ tags:
   - name: Billing
   - name: AI
   - name: Notifications
+  - name: Licensing
 paths:
   /health:
     get:
@@ -1665,6 +1666,165 @@ paths:
       responses:
         '200':
           description: Notifikasi diarsipkan.
+  /licenses/activate:
+    post:
+      tags: [Licensing]
+      security: []
+      summary: Aktivasi lisensi pada perangkat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [licenseKey, deviceId]
+              properties:
+                licenseKey:
+                  type: string
+                  example: RLEDU-ABCD-EFGH-JKLM-NPQR
+                deviceId:
+                  type: string
+                deviceName:
+                  type: string
+                appVersion:
+                  type: string
+                platform:
+                  type: string
+                schoolProfile:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '200':
+          description: License, activation, signed token, serverTime, nextValidationAt, dan offlineGraceUntil.
+        '401':
+          description: LICENSE_INVALID.
+        '409':
+          description: LICENSE_ACTIVATION_LIMIT_REACHED.
+  /licenses/validate:
+    post:
+      tags: [Licensing]
+      security: []
+      summary: Validasi lisensi memakai licenseKey atau signedLicenseToken.
+      responses:
+        '200':
+          description: Status validasi lisensi, school, restriction, serverTime, nextValidationAt, dan offlineGraceUntil.
+        '401':
+          description: LICENSE_INVALID, LICENSE_TOKEN_INVALID, LICENSE_TOKEN_EXPIRED, atau LICENSE_DEVICE_MISMATCH.
+  /licenses/refresh:
+    post:
+      tags: [Licensing]
+      security: []
+      summary: Refresh signed license token dan grace period.
+      responses:
+        '200':
+          description: Signed token baru, status terbaru, nextValidationAt, offlineGraceUntil, dan serverTime.
+  /licenses/deactivate:
+    post:
+      tags: [Licensing]
+      security: []
+      summary: Nonaktifkan aktivasi perangkat.
+      responses:
+        '200':
+          description: License dan activation yang sudah deactivated.
+  /licenses/current:
+    get:
+      tags: [Licensing]
+      summary: License aktif dari signed license token atau activeSchoolId auth.
+      parameters:
+        - in: header
+          name: X-License-Token
+          schema:
+            type: string
+      responses:
+        '200':
+          description: License dan activation saat ini.
+  /licenses/status:
+    get:
+      tags: [Licensing]
+      summary: Status singkat lisensi untuk frontend.
+      parameters:
+        - in: header
+          name: X-License-Token
+          schema:
+            type: string
+      responses:
+        '200':
+          description: valid, status, packageName, expiresAt, dan serverTime.
+  /admin/licenses:
+    post:
+      tags: [Licensing]
+      summary: Buat lisensi baru. Full licenseKey dikembalikan hanya sekali.
+      responses:
+        '201':
+          description: License publik, licenseKey full sekali, dan masked key.
+    get:
+      tags: [Licensing]
+      summary: List lisensi dengan pagination, search, status, paket, sekolah, dan expiry filter.
+      responses:
+        '200':
+          description: Paginated license list.
+  /admin/licenses/{id}:
+    get:
+      tags: [Licensing]
+      summary: Detail lisensi.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: License detail tanpa hash/raw key.
+    patch:
+      tags: [Licensing]
+      summary: Update metadata/status/limit lisensi.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: License updated.
+  /admin/licenses/{id}/suspend:
+    post:
+      tags: [Licensing]
+      summary: Suspend lisensi.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: License suspended.
+  /admin/licenses/{id}/reactivate:
+    post:
+      tags: [Licensing]
+      summary: Reactivate lisensi suspended/expired.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: License active.
+  /admin/licenses/{id}/revoke:
+    post:
+      tags: [Licensing]
+      summary: Revoke lisensi.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: License revoked.
+  /admin/licenses/{id}/activations:
+    get:
+      tags: [Licensing]
+      summary: List aktivasi perangkat lisensi.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Paginated activation list.
+  /admin/licenses/{id}/audit-logs:
+    get:
+      tags: [Licensing]
+      summary: List audit log immutable lisensi.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Paginated audit log list.
 components:
   securitySchemes:
     BearerAuth:

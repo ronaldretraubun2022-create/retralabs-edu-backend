@@ -1,1 +1,1 @@
-export const backendVersion = '0.7.0';
+export const backendVersion = '0.7.1';

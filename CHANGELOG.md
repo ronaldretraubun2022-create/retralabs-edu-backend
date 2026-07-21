@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.1] - 2026-07-21
+
+### Added
+
+- Konfigurasi environment production dan lifecycle safeguards.
+- Validasi konfigurasi production yang lebih ketat.
+
+### Security
+
+- License key V2 menggunakan checksum dan validasi format ketat.
+- License key lama tanpa format V2 atau checksum ditolak.
+
 ## 0.7.0 - 2026-07-19
 
 - Menambahkan sistem lisensi terpusat untuk mendukung frontend RetraLabs Edu v2.1.0.

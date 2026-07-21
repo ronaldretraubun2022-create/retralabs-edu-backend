@@ -3292,7 +3292,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
 
     expect(bootstrap.statusCode).toBe(200);
     expect(bootstrap.headers['x-request-id']).toBe(requestId);
-    expect(bootstrap.json().data.backendVersion).toBe('0.7.0');
+    expect(bootstrap.json().data.backendVersion).toBe('0.7.1');
     expect(bootstrap.json().data.user.passwordHash).toBeUndefined();
     expect(bootstrap.json().data.permissions).toContain('subscription.manage');
     expect(bootstrap.json().data.featureFlags.AI_GENERATION).toBe(true);
@@ -3400,7 +3400,7 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(revoked.statusCode).toBe(401);
     expect(revoked.json().error.code).toBe('SESSION_REVOKED');
     expect(ready.statusCode).toBe(200);
-    expect(ready.json().data.version).toBe('0.7.0');
+    expect(ready.json().data.version).toBe('0.7.1');
     expect(notReady.statusCode).toBe(503);
     expect(JSON.stringify(notReady.json())).not.toMatch(/postgresql:\/\/|secret|\\/);
     [

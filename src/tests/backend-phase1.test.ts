@@ -3548,17 +3548,97 @@ describe('Backend Phase 3 Kurikulum dan Perangkat Ajar', () => {
     expect(migration).not.toMatch(/\bTRUNCATE\b|\bDELETE\s+FROM\b|\bDROP\s+TABLE\b/i);
   });
 
-  it('Licensing v0.7.0 generator, hashing, masking, token signature, expiry, dan device binding aman', () => {
+  it('Licensing v2.1.0 generator, checksum, hashing, masking, token signature, expiry, dan device binding aman', () => {
     const licenseKey = generateLicenseKey();
     const deviceHash = hashSensitiveValue('device', 'device-activation-test-001');
     const otherDeviceHash = hashSensitiveValue('device', 'device-activation-test-002');
 
-    expect(licenseKey).toMatch(/^RLEDU-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(licenseKey).toMatch(
+      /^RLEDU-V2-(?:[A-Z2-9]{4}-){4}[A-Z2-9]{4}$/,
+    );
     expect(isValidLicenseKeyFormat(licenseKey)).toBe(true);
-    expect(isValidLicenseKeyFormat(`${licenseKey.slice(0, -1)}A`)).toBe(false);
+    expect(isValidLicenseKeyFormat(generateLicenseKey())).toBe(true);
+    expect(isValidLicenseKeyFormat(licenseKey.toLowerCase())).toBe(true);
+    expect(isValidLicenseKeyFormat(`  ${licenseKey}  `)).toBe(true);
+    expect(
+      isValidLicenseKeyFormat(
+        licenseKey.toLowerCase().replace(/-/g, ' - '),
+      ),
+    ).toBe(true);
+
+    expect(
+      isValidLicenseKeyFormat('RLEDU-ABCD-EFGH-JKLM-NPQR'),
+    ).toBe(false);
+    expect(
+      isValidLicenseKeyFormat('RLEDU-V2-ABCD-EFGH-JKLM-NPQR'),
+    ).toBe(false);
+
+    const originalLastCharacter = licenseKey.at(-1);
+    const replacementCharacter =
+      originalLastCharacter === 'A' ? 'B' : 'A';
+    const tamperedChecksumKey =
+      `${licenseKey.slice(0, -1)}${replacementCharacter}`;
+
+    expect(tamperedChecksumKey).not.toBe(licenseKey);
+    expect(isValidLicenseKeyFormat(tamperedChecksumKey)).toBe(false);
+
+    const compactBody = licenseKey
+      .replace(/^RLEDU-V2-/, '')
+      .replace(/-/g, '');
+
+    const tamperedPayloadBody =
+      `${compactBody.slice(0, 3)}` +
+      `${compactBody[3] === 'A' ? 'B' : 'A'}` +
+      `${compactBody.slice(4)}`;
+
+    const tamperedPayloadKey =
+      `RLEDU-V2-${tamperedPayloadBody.match(/.{1,4}/g)?.join('-')}`;
+
+    expect(isValidLicenseKeyFormat(tamperedPayloadKey)).toBe(false);
+    expect(
+      isValidLicenseKeyFormat(
+        licenseKey.replace(/^RLEDU/, 'WRONG'),
+      ),
+    ).toBe(false);
+    expect(
+      isValidLicenseKeyFormat(
+        licenseKey.replace(/^RLEDU-V2/, 'RLEDU-V3'),
+      ),
+    ).toBe(false);
+    expect(
+      isValidLicenseKeyFormat(
+        licenseKey.replace(/-[A-Z2-9]{4}$/, ''),
+      ),
+    ).toBe(false);
+
+    const payloadStart = 'RLEDU-V2-'.length;
+    for (const invalidCharacter of ['I', 'O', '0', '1']) {
+      const invalidAlphabetKey =
+        `${licenseKey.slice(0, payloadStart)}${invalidCharacter}` +
+        `${licenseKey.slice(payloadStart + 1)}`;
+      expect(isValidLicenseKeyFormat(invalidAlphabetKey)).toBe(false);
+    }
+
+    expect(isValidLicenseKeyFormat(licenseKey.slice(0, -1))).toBe(false);
+    expect(isValidLicenseKeyFormat(`${licenseKey}A`)).toBe(false);
+    expect(isValidLicenseKeyFormat('')).toBe(false);
+
+    const sampleKeys = Array.from({ length: 100 }, generateLicenseKey);
+    expect(new Set(sampleKeys).size).toBe(sampleKeys.length);
+
     expect(hashLicenseKey(licenseKey)).toHaveLength(64);
-    expect(hashLicenseKey(licenseKey)).toBe(hashLicenseKey(licenseKey.toLowerCase()));
-    expect(maskLicenseKey(licenseKey)).toMatch(/^RLEDU-[A-Z2-9]{4}-\*\*\*\*-\*\*\*\*-[A-Z2-9]{4}$/);
+    expect(hashLicenseKey(licenseKey)).toBe(
+      hashLicenseKey(licenseKey.toLowerCase()),
+    );
+    expect(hashLicenseKey(licenseKey)).toBe(
+      hashLicenseKey(
+        licenseKey.toLowerCase().replace(/-/g, ' - '),
+      ),
+    );
+
+    expect(maskLicenseKey(licenseKey)).toMatch(
+      /^RLEDU-V2-[A-Z2-9]{4}(?:-\*{4}){4}$/,
+    );
     expect(maskLicenseKey(licenseKey)).not.toBe(licenseKey);
 
     vi.useFakeTimers();
